@@ -63,6 +63,9 @@ namespace ElysiaRenderer
             static inline size_t g_SobolNoiseTexIndex = PropertyToID(L"g_SobolNoiseTexIndex");
             static inline size_t g_PreExposureScaleBufferIndex = PropertyToID(L"g_PreExposureScaleBufferIndex");
             static inline size_t g_PreExposureEnable = PropertyToID(L"g_PreExposureEnable");
+            static inline size_t g_BRDFLUTIndex = PropertyToID(L"g_BRDFLUTIndex");
+            static inline size_t g_PrefilteredEnvMapIndex = PropertyToID(L"g_PrefilteredEnvMapIndex");
+            static inline size_t g_EnableSpecularIBL = PropertyToID(L"g_EnableSpecularIBL");
         };
 
         UINT m_cameraWidth;

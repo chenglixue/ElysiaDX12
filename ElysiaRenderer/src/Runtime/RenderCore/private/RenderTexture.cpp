@@ -56,7 +56,8 @@ namespace ElysiaRenderer
         resouceDesc.SampleDesc.Count = static_cast<UINT>(desc.MSAASamples);
         resouceDesc.SampleDesc.Quality = desc.MSAASamples > 1 ? StandardMSAAPattern : 0;
         resouceDesc.Alignment = 0;
-        resouceDesc.DepthOrArraySize = desc.ArraySize;
+        if (desc.Dimension != TextureDimension::Cube)
+            resouceDesc.DepthOrArraySize = desc.ArraySize;
         resouceDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
         resouceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 

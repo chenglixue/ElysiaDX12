@@ -78,17 +78,25 @@ namespace ElysiaRenderer
             static inline size_t g_CameraColorTexIndex = PropertyToID(L"g_CameraColorTexIndex");
             static inline size_t g_CameraColorUAV = PropertyToID(L"g_CameraColorUAV");
             static inline size_t g_Intensity = PropertyToID(L"g_Intensity");
+            static inline size_t g_PrefilteredEnvMapIndex = PropertyToID(L"g_PrefilteredEnvMapIndex");
+            static inline size_t g_BRDFLUTIndex = PropertyToID(L"g_BRDFLUTIndex");
+            static inline size_t g_PreExposureScaleBufferIndex = PropertyToID(L"g_PreExposureScaleBufferIndex");
+            static inline size_t g_PreExposureEnable = PropertyToID(L"g_PreExposureEnable");
 
             static inline size_t g_DestTextureIndexID = PropertyToID(L"g_DestTextureIndex");
             static inline size_t g_TargetSize = PropertyToID(L"g_TargetSize");
             static inline size_t g_SourceSize = PropertyToID(L"g_SourceSize");
             static inline size_t g_RoughnessThreshold = PropertyToID(L"g_RoughnessThreshold");
             static inline size_t g_SamplesPerQuad = PropertyToID(L"g_SamplesPerQuad");
+            static inline size_t g_MostDetailedMip = PropertyToID(L"g_MostDetailedMip");
+            static inline size_t g_MinTraversalOccupancy = PropertyToID(L"g_MinTraversalOccupancy");
+            static inline size_t g_MaxMipLevel = PropertyToID(L"g_MaxMipLevel");
             static inline size_t g_MaxRayTrace = PropertyToID(L"g_MaxRayTrace");
             static inline size_t g_Thickness = PropertyToID(L"g_Thickness");
         };
 
         void DestroyGPUBuffers();
+        void BindEnvironmentAndPreExposure(UINT passID);
         void DoSPD();
         void DoClearRayCounter();
         void DoTileClassify();

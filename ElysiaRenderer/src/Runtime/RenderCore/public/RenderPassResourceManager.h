@@ -27,7 +27,10 @@ namespace ElysiaRenderer
 
     struct EnvironmentData
     {
-        // RenderTexture* pBRDFLUT = nullptr;
+        RenderTexture* pBRDFLUT = nullptr;
+        RenderTexture* pPrefilteredEnvMap = nullptr;
+        bool bBRDFLUTReady = false;
+        bool bPrefilteredEnvMapReady = false;
         BufferHandle pSHCoefficientsBuffer = nullptr;
     };
 

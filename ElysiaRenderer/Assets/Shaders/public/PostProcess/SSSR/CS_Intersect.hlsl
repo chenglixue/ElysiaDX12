@@ -1,5 +1,6 @@
 #include "private\ShadingCommon.hlsl"
-#include "private/SSSR/SSSRCommon.hlsli"
+#include "private\SSSR\SSSRCommon.hlsli"
+#include "private\SpecularIBLCommon.hlsli"
 
 #ifndef SSSR_INTERSECT_GROUP_SIZE
 #define SSSR_INTERSECT_GROUP_SIZE 8
@@ -21,8 +22,11 @@ cbuffer PassConstant : register(b0, perPassSpace)
     float g_RoughnessThreshold;
     uint g_SamplesPerQuad;
     UINT g_MostDetailedMip;
+    UINT g_MinTraversalOccupancy;
+    UINT g_MaxMipLevel;
     UINT g_MaxRayTrace;
     float g_Thickness;
+    float g_Intensity;
 
     UINT g_RayCounterBufferIndex;
     UINT g_RayListBufferIndex;
@@ -32,6 +36,9 @@ cbuffer PassConstant : register(b0, perPassSpace)
     UINT g_CameraColorTexIndex;
 
     UINT g_SobolNoiseTexIndex;
+    UINT g_PrefilteredEnvMapIndex;
+    UINT g_PreExposureScaleBufferIndex;
+    UINT g_PreExposureEnable;
 }
 
 UINT GetRayCount()
@@ -46,7 +53,11 @@ UINT GetPackRayData(UINT RayIndex)
     return RayListBuffer[RayIndex];
 }
 
-void GetUnpackRayData(UINT PackData, out UINT2 SamplePos, out bool bCopyHorizontal, out bool bCopyVertical, out bool bCopyDiagonal)
+void GetUnpackRayData(UINT PackData,
+                      out UINT2 SamplePos,
+                      out bool bCopyHorizontal,
+                      out bool bCopyVertical,
+                      out bool bCopyDiagonal)
 {
     UnpackRayData(PackData, SamplePos, bCopyHorizontal, bCopyVertical, bCopyDiagonal);
 }
@@ -59,6 +70,26 @@ float GetRoughness(UINT2 LoadPos)
 float GetSceneDepth(UINT2 LoadPos, UINT MipmapLevel)
 {
     return LoadTexture2D(g_HIZTexIndex, LoadPos, MipmapLevel).r;
+}
+
+float GetHiZDepthSafe(float2 mipPos, uint mipLevel, float2 uv, uint mostDetailedMip)
+{
+    Texture2D<float> hizTex = ResourceDescriptorHeap[g_HIZTexIndex];
+    uint mipW = 0, mipH = 0, mipCount = 0;
+    hizTex.GetDimensions(mipLevel, mipW, mipH, mipCount);
+
+    int2 coord = int2(mipPos);
+    if (any(coord) < 0 || uint(coord.x) >= mipW || uint(coord.y) >= mipH)
+    {
+        if (mipLevel <= mostDetailedMip)
+        {
+            int2 fullCoord = clamp(int2(uv * g_TargetSize.xy), int2(0, 0), int2(g_TargetSize.xy) - 1);
+            return hizTex.Load(int3(fullCoord, 0));
+        }
+        return 0.0f;
+    }
+
+    return hizTex.Load(int3(coord, mipLevel));
 }
 
 float3 LoadSSSRNormalWS(UINT2 SamplePos)
@@ -102,12 +133,16 @@ float3x3 GetTBN(float3 Normal)
     if (abs(Normal.z) > 0.0)
     {
         float k = sqrt(Normal.y * Normal.y + Normal.z * Normal.z);
-        U.x = 0.0; U.y = -Normal.z / k; U.z = Normal.y / k;
+        U.x = 0.0;
+        U.y = -Normal.z / k;
+        U.z = Normal.y / k;
     }
     else
     {
         float k = sqrt(Normal.x * Normal.x + Normal.y * Normal.y);
-        U.x = Normal.y / k; U.y = -Normal.x / k; U.z = 0.0;
+        U.x = Normal.y / k;
+        U.y = -Normal.x / k;
+        U.z = 0.0;
     }
 
     float3x3 TBN;
@@ -149,82 +184,142 @@ float3 SSSR_ProjectPosition(float3 origin, float4x4 mat)
 
 float3 SSSR_ProjectDirection(float3 origin, float3 direction, float3 screenSpaceOrigin, float4x4 mat)
 {
-    return SSSR_ProjectPosition(origin + direction, mat) - screenSpaceOrigin;
+    float4 p0 = mul(float4(origin, 1.0f), mat);
+    float4 p1 = mul(float4(origin + direction, 1.0f), mat);
+    if (p1.w <= 1e-4f && p0.w > 1e-4f)
+    {
+        // Keep the projected endpoint in front of the near plane so the direction vector stays valid.
+        float targetW = max(p0.w * 0.5f, 1e-4f);
+        float alpha = saturate((p0.w - targetW) / max(p0.w - p1.w, 1e-6f));
+        p1 = lerp(p0, p1, alpha);
+    }
+    p1.xyz /= max(p1.w, 1e-6f);
+    p1.xy = 0.5f * p1.xy + 0.5f;
+    p1.y = 1.0f - p1.y;
+    return p1.xyz - screenSpaceOrigin;
 }
 
-// Mip-0 / full-resolution depth march with a view-space thickness test.
-// Hierarchical Hi-Z traversal is intentionally out of scope.
-float3 RayMarch(float3 StartPosUV, float3 ReflectDirUV, float2 ViewSize, out bool bHit)
+// Hierarchical Hi-Z traversal modeled after AMD FidelityFX SSSR (standard-Z: near = 0, far = 1).
+float3 RayMarch(float3 StartPosUV,
+                float3 ReflectDirUV,
+                float2 ViewSize,
+                uint MostDetailMip,
+                bool bIsMirror,
+                out bool bHit)
 {
     bHit = false;
 
+    // 光线垂直屏幕
     float2 dirXY = ReflectDirUV.xy;
     float dirLen = length(dirXY);
+    BRANCH
     if (dirLen < 1e-6f)
-        return StartPosUV;
-
-    // DDA: one step moves exactly 1 pixel on the dominant screen axis.
-    float2 dirPixels = dirXY * ViewSize;
-    float maxPixel = max(max(abs(dirPixels.x), abs(dirPixels.y)), 1e-6f);
-    float3 stepUV = ReflectDirUV / maxPixel;
-
-    // Skip the starting texel so the ray does not immediately hit itself.
-    float3 prevPos = StartPosUV;
-    float3 currPos = StartPosUV + stepUV * 2.0f;
-
-    const uint maxSteps = max(g_MaxRayTrace, 1u);
-    UINT i = 0;
-    for (; i < maxSteps; ++i)
     {
-        if (any(currPos.xy < 0.0f) || any(currPos.xy > 1.0f))
-            break;
-
-        int2 samplePos = int2(ViewSize * currPos.xy);
-        float surfaceZ = GetSceneDepth(samplePos, 0);
-        float surfaceLinear01 = Linear01Depth(surfaceZ, g_ZBufferParams);
-        if (surfaceLinear01 >= 0.999f)
-        {
-            prevPos = currPos;
-            currPos += stepUV;
-            continue;
-        }
-
-        float prevEye = LinearEyeDepth(prevPos.z, g_ZBufferParams);
-        float rayEye = LinearEyeDepth(currPos.z, g_ZBufferParams);
-        float surfaceEye = LinearEyeDepth(surfaceZ, g_ZBufferParams);
-        float thickness = max(g_Thickness, 0.001f);
-
-        bool wasInFront = prevEye < surfaceEye;
-        bool nowBehind = rayEye >= surfaceEye;
-        bool withinThickness = (rayEye - surfaceEye) <= thickness;
-        if (wasInFront && nowBehind && withinThickness)
-        {
-            bHit = true;
-            return currPos;
-        }
-
-        prevPos = currPos;
-        currPos += stepUV;
+        return StartPosUV;
     }
 
-    return currPos;
+    const float3 invDirection = float3(
+        abs(ReflectDirUV.x) > 1e-12f ? (1.0f / ReflectDirUV.x) : (ReflectDirUV.x >= 0.0f ? 1e12f : -1e12f),
+        abs(ReflectDirUV.y) > 1e-12f ? (1.0f / ReflectDirUV.y) : (ReflectDirUV.y >= 0.0f ? 1e12f : -1e12f),
+        abs(ReflectDirUV.z) > 1e-12f ? (1.0f / ReflectDirUV.z) : (ReflectDirUV.z >= 0.0f ? 1e12f : -1e12f));
+
+    int currentMip = (int)MostDetailMip;
+    const int maxMipLevel = (int)g_MaxMipLevel;
+
+    float2 currentMipResolution = SSSR_GetMipResolution(ViewSize, (uint)currentMip);
+    float2 currentMipResolutionInv = rcp(currentMipResolution);
+
+    // Offset slightly past cell borders to avoid floating-point self-stalling on cell boundaries.
+    float2 uvOffset = 0.005f * exp2((float)MostDetailMip) / ViewSize;
+    uvOffset = (ReflectDirUV.xy < 0.0f) ? -uvOffset : uvOffset;
+
+    float2 floorOffset = (ReflectDirUV.xy < 0.0f) ? 0.0f : 1.0f;
+
+    // Initially advance ray out of the starting cell to avoid immediate self-intersection.
+    float currentT = 0.0f;
+    float3 position = StartPosUV;
+    SSSR_InitialAdvanceRay(StartPosUV,
+                           ReflectDirUV,
+                           invDirection,
+                           currentMipResolution,
+                           currentMipResolutionInv,
+                           floorOffset,
+                           uvOffset,
+                           position,
+                           currentT);
+
+    const uint maxSteps = max(g_MaxRayTrace, 1u);
+    bool exitDueToLowOccupancy = false;
+    uint i = 0;
+
+    while (i < maxSteps && currentMip >= (int)MostDetailMip && !exitDueToLowOccupancy)
+    {
+        if (any(position.xy < 0.0f) || any(position.xy >= 1.0f) || position.z <= 0.0f || position.z >= 1.0f)
+            break;
+
+        float2 currentMipPosition = currentMipResolution * position.xy;
+        float surfaceZ = GetHiZDepthSafe(currentMipPosition, (uint)currentMip, position.xy, MostDetailMip);
+
+        exitDueToLowOccupancy = !bIsMirror && (g_MinTraversalOccupancy > 0u) &&
+                                (WaveActiveCountBits(true) <= g_MinTraversalOccupancy);
+
+        bool skippedTile = SSSR_AdvanceRay(StartPosUV,
+                                           ReflectDirUV,
+                                           invDirection,
+                                           currentMipPosition,
+                                           currentMipResolutionInv,
+                                           floorOffset,
+                                           uvOffset,
+                                           surfaceZ,
+                                           position,
+                                           currentT);
+
+        if (skippedTile)
+        {
+            if (currentMip < maxMipLevel)
+            {
+                currentMip += 1;
+                currentMipResolution *= 0.5f;
+                currentMipResolutionInv *= 2.0f;
+            }
+        }
+        else
+        {
+            currentMip -= 1;
+            currentMipResolution *= 2.0f;
+            currentMipResolutionInv *= 0.5f;
+        }
+
+        ++i;
+    }
+
+    bHit = (currentMip < (int)MostDetailMip);
+    return position;
 }
 
-float SSSR_ValidateHit(float3 hit, float2 uv, float3 worldSpaceRayDirection, float2 screenSize, float depthBufferThickness)
+float SSSR_ValidateHit(float3 hit,
+                       float2 uv,
+                       float3 worldSpaceRayDirection,
+                       float2 screenSize,
+                       float depthBufferThickness)
 {
-    if (any(hit.xy < 0.0f) || any(hit.xy > 1.0f))
+    BRANCH
+    if (any(hit.xy < 0.0f) || any(hit.xy >= 1.0f))
         return 0.0f;
 
     float2 manhattanDist = abs(hit.xy - uv);
+    BRANCH
     if (all(manhattanDist < (2.0f / screenSize)))
         return 0.0f;
 
     int2 samplePos = int2(screenSize * hit.xy);
     float surfaceZ = GetSceneDepth(samplePos, 0);
+    BRANCH
     if (Linear01Depth(surfaceZ, g_ZBufferParams) >= 0.999f)
         return 0.0f;
 
     float3 hitNormal = LoadSSSRNormalWS(samplePos);
+    BRANCH
     if (dot(hitNormal, worldSpaceRayDirection) > 0.0f)
         return 0.0f;
 
@@ -243,15 +338,17 @@ float SSSR_ValidateHit(float3 hit, float2 uv, float3 worldSpaceRayDirection, flo
 
 SSSR_INTERSECT_THREAD_GROUP
 void DoIntersect(UINT3 GroupPos : SV_GroupID,
-    UINT3 ThreadPosInGroup : SV_GroupThreadID,
-    UINT GroupIndex : SV_GroupIndex,
-    UINT3 GlobalPos : SV_DispatchThreadID)
+                 UINT3 ThreadPosInGroup : SV_GroupThreadID,
+                 UINT GroupIndex : SV_GroupIndex,
+                 UINT3 GlobalPos : SV_DispatchThreadID)
 {
     UINT RayIndex = GroupPos.x * SSSR_INTERSECT_THREAD_COUNT + GroupIndex;
     UINT MaxRayCount = GetRayCount();
     BRANCH
     if (RayIndex >= MaxRayCount)
+    {
         return;
+    }
 
     UINT PackRayData = GetPackRayData(RayIndex);
     UINT2 SamplePos;
@@ -259,33 +356,42 @@ void DoIntersect(UINT3 GroupPos : SV_GroupID,
     GetUnpackRayData(PackRayData, SamplePos, bCopyHorizontal, bCopyVertical, bCopyDiagonal);
 
     const float2 ScreenUV = (float2(SamplePos) + 0.5f) * g_TargetSize.zw;
-    const float SceneRawDepth = GetSceneDepth(SamplePos, 0);
+
     const float Roughness = GetRoughness(SamplePos);
+    const bool bIsMirror = SSSR_IsMirrorReflection(Roughness);
+    const uint MostDetailMip = bIsMirror ? 0 : min(g_MostDetailedMip, g_MaxMipLevel);
+    const float2 MipResolution = SSSR_GetMipResolution(g_TargetSize.xy, MostDetailMip);
+    const float SceneHIZ = GetHiZDepthSafe(ScreenUV * MipResolution, MostDetailMip, ScreenUV, MostDetailMip);
+
+    const float3 RayOriginScreenspaceUV = float3(ScreenUV, SceneHIZ);
     float3 NormalWS = LoadSSSRNormalWS(SamplePos);
     float3 NormalVS = TransformNormalFromWSToVS(NormalWS, viewMatrix).xyz;
-
-    float3 PositionVS = ComputeViewSpacePosition(ScreenUV, SceneRawDepth, projMatrix_I);
+    float3 PositionVS = ComputeViewSpacePosition(ScreenUV, SceneHIZ, projMatrix_I);
     float3 ViewDirVS = normalize(PositionVS);
-
-    const float3 RayOriginScreenspaceUV = float3(ScreenUV, SceneRawDepth);
     float3 ReflectDirVS = SampleReflectionVector(SamplePos, ViewDirVS, NormalVS, Roughness);
     float3 ReflectDirUV = SSSR_ProjectDirection(PositionVS, ReflectDirVS, RayOriginScreenspaceUV, projMatrix);
+    float3 ReflectDirWS = mul(float4(ReflectDirVS, 0.0f), viewMatrix_I).xyz;
+    float3 IncidentWS = normalize(mul(float4(ViewDirVS, 0.0f), viewMatrix_I).xyz);
+    float3 MacroReflectDirWS = reflect(IncidentWS, NormalWS);
+    float3 envIBL = SamplePrefilteredEnvByDir(g_PrefilteredEnvMapIndex, MacroReflectDirWS, Roughness) *
+                    GetSpecularPreExposureScale(g_PreExposureScaleBufferIndex, g_PreExposureEnable);
 
     bool bHit = false;
-    float3 HitPosUV = RayMarch(RayOriginScreenspaceUV, ReflectDirUV, g_TargetSize.xy, bHit);
-
-    float3 ReflectDirWS = mul(float4(ReflectDirVS, 0.0f), viewMatrix_I).xyz;
+    float3 HitPosUV = RayMarch(RayOriginScreenspaceUV, ReflectDirUV, g_TargetSize.xy, MostDetailMip, bIsMirror, bHit);
 
     float confidence = bHit ? SSSR_ValidateHit(HitPosUV, ScreenUV, ReflectDirWS, g_TargetSize.xy, g_Thickness) : 0.0f;
     float3 ReflectionRadiance = 0.0f;
     if (confidence > 0.0f)
     {
         // Camera Color is already pre-exposed in Opaque / Skybox.
-        ReflectionRadiance = SampleTexture2D_LOD(g_CameraColorTexIndex, HitPosUV.xy, ClampLinearSampler, 0).rgb;
+        ReflectionRadiance = max(SampleTexture2D_LOD(g_CameraColorTexIndex, HitPosUV.xy, ClampLinearSampler, 0).rgb, 0.0f);
     }
 
-    // Misses stay at alpha 0 so composite does not add environment IBL twice.
-    float4 new_sample = float4(ReflectionRadiance, confidence);
+    float blendAlpha = confidence * saturate(g_Intensity);
+    float3 ssrRadiance = ReflectionRadiance * (g_Intensity > 1.0f ? g_Intensity : 1.0f);
+    float3 blendedReflection = lerp(envIBL, ssrRadiance, blendAlpha);
+
+    float4 new_sample = float4(blendedReflection, confidence);
     RWTexture2D<float4> IntersectionOutputTex = ResourceDescriptorHeap[g_IntersectionOutputTexIndex];
     IntersectionOutputTex[SamplePos] = new_sample;
 

@@ -75,14 +75,26 @@ namespace ElysiaEngine
             ImGuiID dock_id_center = 0;
             ImGuiID dock_id_right = 0;
             ImGui::DockBuilderSplitNode(
-                dockspace_id, ImGuiDir_Left, 0.16f, &dock_id_left, &dock_id_center);
+                dockspace_id,
+                ImGuiDir_Left,
+                0.16f,
+                &dock_id_left,
+                &dock_id_center);
             ImGui::DockBuilderSplitNode(
-                dock_id_center, ImGuiDir_Right, 0.22f, &dock_id_right, &dock_id_center);
+                dock_id_center,
+                ImGuiDir_Right,
+                0.22f,
+                &dock_id_right,
+                &dock_id_center);
 
             ImGuiID dock_id_details = 0;
             ImGuiID dock_id_render_settings = 0;
             ImGui::DockBuilderSplitNode(
-                dock_id_right, ImGuiDir_Up, 0.50f, &dock_id_details, &dock_id_render_settings);
+                dock_id_right,
+                ImGuiDir_Up,
+                0.50f,
+                &dock_id_details,
+                &dock_id_render_settings);
 
             char outlinerName[96];
             char detailsName[96];
@@ -448,6 +460,7 @@ namespace ElysiaEngine
 
         pCamera->FocusViewportOnBox(box);
     }
+
     void ElysiaFrame::ToggleViewportImmersive()
     {
         m_bViewportImmersive = !m_bViewportImmersive;
@@ -624,11 +637,17 @@ namespace ElysiaEngine
             bool drawerHovered = false;
             float heightDelta = 0.0f;
             ElysiaEditor::DrawOutputLogDrawer(
-                m_UIState.bShowOutputLog, drawerPos, drawerSize, drawerHovered, &heightDelta);
+                m_UIState.bShowOutputLog,
+                drawerPos,
+                drawerSize,
+                drawerHovered,
+                &heightDelta);
             if (heightDelta != 0.0f)
             {
                 m_UIState.outputLogDrawerHeight = std::clamp(
-                    m_UIState.outputLogDrawerHeight + heightDelta, 140.0f, maxH);
+                    m_UIState.outputLogDrawerHeight + heightDelta,
+                    140.0f,
+                    maxH);
             }
 
             // UE SWidgetDrawer::OnGlobalFocusChanging: dismiss when clicking away,
@@ -677,6 +696,7 @@ namespace ElysiaEngine
             }
         }
     }
+
     void ElysiaFrame::SetupDockSpace()
     {
         ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -744,9 +764,12 @@ namespace ElysiaEngine
         }
 
         ImGui::DockSpace(
-            dockspace_id, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_NoDockingOverCentralNode);
+            dockspace_id,
+            ImVec2(0.0f, 0.0f),
+            ImGuiDockNodeFlags_NoDockingOverCentralNode);
         ImGui::End();
     }
+
     void ElysiaFrame::BuildUISceneHierarchy()
     {
         ImGui::Begin(ElysiaEditor::EditorIcons::TabWindowName("Outliner"));
@@ -774,6 +797,7 @@ namespace ElysiaEngine
 
         ImGui::End();
     }
+
     void ElysiaFrame::SyncSceneViewportSize()
     {
         if (!m_pRenderer || m_viewportClientWidth == 0 || m_viewportClientHeight == 0)
@@ -788,12 +812,14 @@ namespace ElysiaEngine
             if (m_pDevice)
                 m_pDevice->WaitForIdle();
             m_pRenderer->OnCreateWindowSizeDependentResources(
-                &m_swapChain, m_viewportClientWidth, m_viewportClientHeight);
+                &m_swapChain,
+                m_viewportClientWidth,
+                m_viewportClientHeight);
             m_bSceneViewportResourcesDirty = false;
         }
 
         if (auto* pCam = dynamic_cast<PerspectiveCamera*>(
-                CameraManager::GetInstance().GetMainCamera()))
+            CameraManager::GetInstance().GetMainCamera()))
         {
             const float aspect = static_cast<float>(m_viewportClientWidth) /
                                  static_cast<float>(m_viewportClientHeight);
@@ -943,6 +969,7 @@ namespace ElysiaEngine
         DrawViewportImage();
         ImGui::End();
     }
+
     void ElysiaFrame::BuildUIInspector()
     {
         ImGui::Begin(ElysiaEditor::EditorIcons::TabWindowName("Details"));
@@ -990,12 +1017,14 @@ namespace ElysiaEngine
 
         ImGui::End();
     }
+
     void ElysiaFrame::PlaceSkyLight()
     {
         Entity* pLight = SceneManager::GetInstance().SpawnSkyLight();
         if (pLight)
             SelectionManager::GetInstance().Select(pLight);
     }
+
     void ElysiaFrame::PlaceDirectionalLight()
     {
         if (SceneManager::GetInstance().IsPlaying())
@@ -1004,6 +1033,7 @@ namespace ElysiaEngine
         if (pLight)
             SelectionManager::GetInstance().Select(pLight);
     }
+
     void ElysiaFrame::PlaceBasicShape(BasicShapeType type)
     {
         if (SceneManager::GetInstance().IsPlaying())
@@ -1012,6 +1042,7 @@ namespace ElysiaEngine
         if (pShape)
             SelectionManager::GetInstance().Select(pShape);
     }
+
     void ElysiaFrame::StartPlay()
     {
         if (m_loadingScene || SceneManager::GetInstance().IsPlaying())
@@ -1032,6 +1063,7 @@ namespace ElysiaEngine
         m_bGizmoWasUsing = false;
         m_pGizmoIdleEntity = nullptr;
     }
+
     void ElysiaFrame::StopPlay()
     {
         if (!SceneManager::GetInstance().IsPlaying())
@@ -1049,6 +1081,7 @@ namespace ElysiaEngine
             }
         }
     }
+
     void ElysiaFrame::BuildMainMenuBar()
     {
         if (ImGui::BeginMainMenuBar())
@@ -1106,6 +1139,7 @@ namespace ElysiaEngine
         }
         ImGui::EndMainMenuBar();
     }
+
     void ElysiaFrame::BuildUIRenderSetting()
     {
         ImGui::Begin("Render Settings");
@@ -1481,8 +1515,14 @@ namespace ElysiaEngine
                 ImGui::SliderFloat("Intensity", &sssr.intensity, 0.0f, 4.0f);
                 ImGui::SliderFloat("Roughness Threshold", &sssr.roughnessThreshold, 0.0f, 1.0f);
                 int maxRaySteps = static_cast<int>(sssr.maxRaySteps);
-                if (ImGui::SliderInt("Max Ray Steps", &maxRaySteps, 1, 1024))
+                if (ImGui::SliderInt("Max Ray Steps", &maxRaySteps, 1, 64))
                     sssr.maxRaySteps = ClampSSSRMaxRaySteps(maxRaySteps);
+                int mostDetailedMip = static_cast<int>(sssr.mostDetailedMip);
+                if (ImGui::SliderInt("Most Detailed Mip", &mostDetailedMip, 0, 5))
+                    sssr.mostDetailedMip = ClampSSSRMostDetailedMip(mostDetailedMip);
+                int minTraversalOccupancy = static_cast<int>(sssr.minTraversalOccupancy);
+                if (ImGui::SliderInt("Min Traversal Occupancy", &minTraversalOccupancy, 0, 32))
+                    sssr.minTraversalOccupancy = ClampSSSRMinTraversalOccupancy(minTraversalOccupancy);
                 ImGui::SliderFloat("Thickness", &sssr.thickness, 0.001f, 20.0f);
                 int samplesPerQuad = static_cast<int>(sssr.samplesPerQuad);
                 if (ImGui::SliderInt("Samples Per Quad", &samplesPerQuad, 1, 4))
@@ -1521,7 +1561,8 @@ namespace ElysiaEngine
                     ImGui::SliderInt("HIZ Mip", &sssr.debugMip, 0, 12);
                     ImGui::Checkbox("Validate Against Parent", &sssr.debugValidate);
                     ImGui::TextDisabled("Off: raw device depth of this mip.");
-                    ImGui::TextDisabled("On: green matches. Red is farther than the parent 2x2 min. Blue is closer. Magenta means this mip does not exist.");
+                    ImGui::TextDisabled(
+                        "On: green matches. Red is farther than the parent 2x2 min. Blue is closer. Magenta means this mip does not exist.");
                 }
                 else if (sssr.debugTarget == SSSRDebugTarget::TileClassify)
                 {
@@ -1706,6 +1747,7 @@ namespace ElysiaEngine
             ImGui::TreePop(); // 蹇呴』涓庢墦寮€鐨勮妭鐐归厤瀵?
         }
     }
+
     void ElysiaFrame::DrawTransformComponent(Entity* entity)
     {
         if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen))
@@ -1829,6 +1871,7 @@ namespace ElysiaEngine
                 ElysiaModel::MaterialOverrides::SaveIfDirty(model);
         }
     }
+
     void ElysiaFrame::DrawLightComponent(Entity* entity)
     {
         if (!entity || !entity->pLight)
@@ -1964,6 +2007,7 @@ namespace ElysiaEngine
 
         writeThroughIfMain();
     }
+
     void ElysiaFrame::ApplyGizmoWorldMatrix(Entity* entity, const Matrix& worldMatrix)
     {
         // Transform::GetWorldMatrix() composes as local * parentWorld, so a
@@ -2004,15 +2048,23 @@ namespace ElysiaEngine
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
 
         ImGui::BeginDisabled(bPlaying);
-        if (icons.Button(EditorIcon::Play, "##Play", "Play In Viewport (Alt+P)",
-                         false, playTint, kPlayStopSize))
+        if (icons.Button(EditorIcon::Play,
+                         "##Play",
+                         "Play In Viewport (Alt+P)",
+                         false,
+                         playTint,
+                         kPlayStopSize))
             StartPlay();
         ImGui::EndDisabled();
 
         ImGui::SameLine();
         ImGui::BeginDisabled(!bPlaying);
-        if (icons.Button(EditorIcon::Stop, "##Stop", "Stop (Esc)",
-                         false, stopTint, kPlayStopSize))
+        if (icons.Button(EditorIcon::Stop,
+                         "##Stop",
+                         "Stop (Esc)",
+                         false,
+                         stopTint,
+                         kPlayStopSize))
             StopPlay();
         ImGui::EndDisabled();
 
@@ -2034,13 +2086,19 @@ namespace ElysiaEngine
         const bool bHideGizmo = userData.bGameView && !userData.bGameViewShowWidget;
         ImGui::BeginDisabled(bPlaying || bHideGizmo);
 
-        if (icons.Button(EditorIcon::Move, "##GizmoMove", "Move (W)",
+        if (icons.Button(EditorIcon::Move,
+                         "##GizmoMove",
+                         "Move (W)",
                          m_gizmoOperation == ImGuizmo::TRANSLATE))
             m_gizmoOperation = ImGuizmo::TRANSLATE;
-        if (icons.Button(EditorIcon::Rotate, "##GizmoRotate", "Rotate (E)",
+        if (icons.Button(EditorIcon::Rotate,
+                         "##GizmoRotate",
+                         "Rotate (E)",
                          m_gizmoOperation == ImGuizmo::ROTATE))
             m_gizmoOperation = ImGuizmo::ROTATE;
-        if (icons.Button(EditorIcon::Scale, "##GizmoScale", "Scale (R)",
+        if (icons.Button(EditorIcon::Scale,
+                         "##GizmoScale",
+                         "Scale (R)",
                          m_gizmoOperation == ImGuizmo::SCALE))
             m_gizmoOperation = ImGuizmo::SCALE;
 
@@ -2058,8 +2116,14 @@ namespace ElysiaEngine
             m_gizmoUseSnap = !m_gizmoUseSnap;
 
         ImGui::BeginDisabled(!m_gizmoUseSnap);
-        auto snapField = [&](EditorIcon icon, const char* id, float* value, float speed,
-                             float minV, float maxV, const char* fmt, const char* tooltip)
+        auto snapField = [&](EditorIcon icon,
+                             const char* id,
+                             float* value,
+                             float speed,
+                             float minV,
+                             float maxV,
+                             const char* fmt,
+                             const char* tooltip)
         {
             icons.Image(icon);
             ImGui::SetNextItemWidth(56.0f);
@@ -2067,12 +2131,30 @@ namespace ElysiaEngine
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("%s", tooltip);
         };
-        snapField(EditorIcon::SnapTranslate, "##SnapT", &m_gizmoSnapTranslate,
-                  0.05f, 0.01f, 50.f, "%.2f", "Translation snap");
-        snapField(EditorIcon::SnapRotate, "##SnapR", &m_gizmoSnapRotateDegrees,
-                  1.f, 1.f, 90.f, "%.0f deg", "Rotation snap (degrees)");
-        snapField(EditorIcon::SnapScale, "##SnapS", &m_gizmoSnapScale,
-                  0.01f, 0.01f, 5.f, "%.2f", "Scale snap");
+        snapField(EditorIcon::SnapTranslate,
+                  "##SnapT",
+                  &m_gizmoSnapTranslate,
+                  0.05f,
+                  0.01f,
+                  50.f,
+                  "%.2f",
+                  "Translation snap");
+        snapField(EditorIcon::SnapRotate,
+                  "##SnapR",
+                  &m_gizmoSnapRotateDegrees,
+                  1.f,
+                  1.f,
+                  90.f,
+                  "%.0f deg",
+                  "Rotation snap (degrees)");
+        snapField(EditorIcon::SnapScale,
+                  "##SnapS",
+                  &m_gizmoSnapScale,
+                  0.01f,
+                  0.01f,
+                  5.f,
+                  "%.2f",
+                  "Scale snap");
         ImGui::EndDisabled();
 
         ImGui::EndDisabled();
@@ -2089,7 +2171,8 @@ namespace ElysiaEngine
             std::snprintf(speedLabel, sizeof(speedLabel), (speed > 1.0f) ? "%.1f" : "%.3f", speed);
             const float iconBtnW = ElysiaEditor::EditorIcons::DisplaySize + padX * 2.0f;
             const float numWidth = (std::max)(
-                ImGui::CalcTextSize(speedLabel).x + padX * 2.0f + 8.0f, 48.0f);
+                ImGui::CalcTextSize(speedLabel).x + padX * 2.0f + 8.0f,
+                48.0f);
             camW = iconBtnW + spacing + numWidth;
         }
 
@@ -2099,9 +2182,9 @@ namespace ElysiaEngine
         const char* viewLabel = GetViewportViewModeLabel(displayMode);
         const float viewIconW = ElysiaEditor::EditorIcons::DisplaySize;
         const float viewW = padX * 2.0f + viewIconW + 4.0f
-            + ImGui::CalcTextSize(viewLabel).x + 4.0f + 8.0f;
+                            + ImGui::CalcTextSize(viewLabel).x + 4.0f + 8.0f;
         const float immersiveW = ImGui::CalcTextSize("Immersive").x + padX * 2.0f
-            + ImGui::CalcTextSize("F11").x + 12.0f;
+                                 + ImGui::CalcTextSize("F11").x + 12.0f;
         const float totalW = viewW + spacing + immersiveW + (camW > 0.0f ? camW + spacing : 0.0f);
         const float rightX = ImGui::GetWindowContentRegionMax().x - totalW;
         if (rightX > ImGui::GetCursorPosX() + 8.0f)
@@ -2120,10 +2203,10 @@ namespace ElysiaEngine
     {
         auto& icons = ElysiaEditor::EditorIcons::Get();
         if (icons.IconLabelButton(
-                ElysiaEditor::EditorIcon::OutputLog,
-                "Output Log",
-                "Opens the output log drawer. (Alt+`) toggles.",
-                m_UIState.bShowOutputLog))
+            ElysiaEditor::EditorIcon::OutputLog,
+            "Output Log",
+            "Opens the output log drawer. (Alt+`) toggles.",
+            m_UIState.bShowOutputLog))
         {
             m_UIState.bShowOutputLog = !m_UIState.bShowOutputLog;
         }
@@ -2174,7 +2257,9 @@ namespace ElysiaEngine
 
             float uiSpeed = std::clamp(pCamera->GetCameraSpeed(), kUiMin, kUiMax);
             const float valueWidth = 64.0f;
-            ImGui::SetNextItemWidth((std::max)(80.0f, ImGui::GetContentRegionAvail().x - valueWidth - ImGui::GetStyle().ItemSpacing.x));
+            ImGui::SetNextItemWidth((std::max)(80.0f,
+                                               ImGui::GetContentRegionAvail().x - valueWidth - ImGui::GetStyle().
+                                               ItemSpacing.x));
             if (ImGui::SliderFloat("##CameraSpeedSlider",
                                    &uiSpeed,
                                    kUiMin,
@@ -2283,8 +2368,12 @@ namespace ElysiaEngine
         modeRow(EditorIcon::Count, "Wireframe", DebugMode::Wireframe);
         modeRow(EditorIcon::LightingOnly, "Lighting Only", DebugMode::LightingOnly);
 
-        auto visSubmenu = [&](const char* id, EditorIcon menuIcon, const char* title, bool parentOn,
-                              const BufferVisualizationEntry* entries, size_t count)
+        auto visSubmenu = [&](const char* id,
+                              EditorIcon menuIcon,
+                              const char* title,
+                              bool parentOn,
+                              const BufferVisualizationEntry* entries,
+                              size_t count)
         {
             ImGui::PushID(id);
             menuRadio(parentOn);
@@ -2376,7 +2465,7 @@ namespace ElysiaEngine
         {
             {0, 1}, {1, 3}, {3, 2}, {2, 0}, // near plane
             {4, 5}, {5, 7}, {7, 6}, {6, 4}, // far plane
-            {0, 4}, {1, 5}, {2, 6}, {3, 7}  // side edges
+            {0, 4}, {1, 5}, {2, 6}, {3, 7} // side edges
         };
 
         ImDrawList* pDrawList = ImGui::GetWindowDrawList();
@@ -2463,7 +2552,9 @@ namespace ElysiaEngine
         shadowText(toIm(x + col, y), white, line);
         y += yStep;
 
-        std::snprintf(line, sizeof(line), "%.1f .. %.1f",
+        std::snprintf(line,
+                      sizeof(line),
+                      "%.1f .. %.1f",
                       AutoExposureLuminanceToEV100(ae.minAverageLuminance),
                       AutoExposureLuminanceToEV100(ae.maxAverageLuminance));
         shadowText(toIm(x, y), white, "EV100 Min/Max");
@@ -2499,7 +2590,9 @@ namespace ElysiaEngine
 
         if (ae.exposureCompensationCurveEnable)
         {
-            std::snprintf(line, sizeof(line), "%d keys",
+            std::snprintf(line,
+                          sizeof(line),
+                          "%d keys",
                           static_cast<int>(ae.exposureCompensationCurveKeys.size()));
         }
         else
@@ -2630,7 +2723,7 @@ namespace ElysiaEngine
             mousePos.x >= imageOrigin.x && mousePos.x < imageOrigin.x + imageSize.x &&
             mousePos.y >= imageOrigin.y && mousePos.y < imageOrigin.y + imageSize.y;
         const bool bGizmoOwnsClick = !bWidgetHidden &&
-            (ImGuizmo::IsOver() || ImGuizmo::IsUsing());
+                                     (ImGuizmo::IsOver() || ImGuizmo::IsUsing());
         if (imageSize.x > 0.0f && imageSize.y > 0.0f &&
             bMouseOnImage &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&

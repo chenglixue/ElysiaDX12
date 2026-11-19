@@ -247,8 +247,11 @@ namespace ElysiaRenderer
         {
             DoIntersectionArgs();
             DoIntersection();
-            // Leave Camera Color alone while the viewport is showing reflection only.
-            if (sssrParam.enable && !IsSSSRIntersectionDebugActive(debugMode, sssrParam))
+            // Leave Camera Color alone while the viewport is showing reflection only, LightingOnly, or GI debug views.
+            if (sssrParam.enable &&
+                !IsSSSRIntersectionDebugActive(debugMode, sssrParam) &&
+                debugMode != DebugMode::LightingOnly &&
+                debugMode != DebugMode::GI)
                 DoComposite();
         }
     }
@@ -278,6 +281,24 @@ namespace ElysiaRenderer
                              passID);
         m_pMaterial->SetUINT(ShaderIDs::g_IntersectionOutputTexIndex,
                              m_pIntersectionOutputRT->GetUAVResourceHeapIndex(),
+                             passID);
+    }
+
+    void SSSRPass::BindEnvironmentAndPreExposure(UINT passID)
+    {
+        const auto& envData = RenderPassResourceManager::GetInstance().Get<EnvironmentData>();
+        const auto& skyboxTex = RenderPassResourceManager::GetInstance().Get<ShaderGlobalData>().skyboxTex;
+        const UINT prefilteredEnvIndex =
+            (envData.bPrefilteredEnvMapReady && envData.pPrefilteredEnvMap)
+                ? envData.pPrefilteredEnvMap->GetSRVResourceHeapIndex()
+                : skyboxTex.GetResourceHeapIndex();
+
+        m_pMaterial->SetUINT(ShaderIDs::g_PrefilteredEnvMapIndex, prefilteredEnvIndex, passID);
+        m_pMaterial->SetUINT(ShaderIDs::g_PreExposureScaleBufferIndex,
+                             RenderPassResourceManager::GetInstance().Get<AutoExposureData>().pPreExposureBuffer->GetUAVResourceHeapIndex(),
+                             passID);
+        m_pMaterial->SetUINT(ShaderIDs::g_PreExposureEnable,
+                             UsePreExposure(UserData::GetInstance().autoExposureParameter) ? 1u : 0u,
                              passID);
     }
     
@@ -336,8 +357,8 @@ namespace ElysiaRenderer
         {
             auto lastWidth = currWidth;
             auto lastHeight = currHeight;
-            currWidth = MathHelper::Max(UINT64(1), (currWidth + 1) >> 1);
-            currHeight = MathHelper::Max(UINT64(1), (currHeight + 1) >> 1);
+            currWidth = MathHelper::Max(UINT64(1), currWidth >> 1);
+            currHeight = MathHelper::Max(UINT64(1), currHeight >> 1);
             
             m_pMaterial->SetUINT(ShaderIDs::g_SourceTexIndex,
                                    m_pHIZRT->GetUAVResourceHeapIndex(i - 1),
@@ -402,9 +423,12 @@ namespace ElysiaRenderer
         SetSpaceResource(passData, PER_FRAME_SPACE);
 
         const auto& sssrParam = UserData::GetInstance().sssrParameter;
+        const auto& envData = RenderPassResourceManager::GetInstance().Get<EnvironmentData>();
         const bool writeClassifyDebug =
             IsSSSRTileClassifyDebugActive(UserData::GetInstance().debugMode, sssrParam);
 
+        if (envData.bPrefilteredEnvMapReady && envData.pPrefilteredEnvMap)
+            m_pCommand->AddBarrier(envData.pPrefilteredEnvMap, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
         m_pCommand->AddBarrier(*m_pRayCounterBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
         m_pCommand->AddBarrier(*m_pRayListBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
         m_pCommand->AddBarrier(m_pIntersectionOutputRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -412,6 +436,7 @@ namespace ElysiaRenderer
             m_pCommand->AddBarrier(m_pTileClassifyDebugRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         {
             BindCommon(passID);
+            BindEnvironmentAndPreExposure(passID);
 
             m_pMaterial->SetFloat4(ShaderIDs::g_TargetSize, GetScreenSize(m_cameraWidth, m_cameraHeight), passID);
             m_pMaterial->SetFloat(ShaderIDs::g_RoughnessThreshold,
@@ -517,6 +542,9 @@ namespace ElysiaRenderer
 
         const auto& sssrParam = UserData::GetInstance().sssrParameter;
 
+        const auto& envData = RenderPassResourceManager::GetInstance().Get<EnvironmentData>();
+        if (envData.bPrefilteredEnvMapReady && envData.pPrefilteredEnvMap)
+            m_pCommand->AddBarrier(envData.pPrefilteredEnvMap, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
         m_pCommand->AddBarrier(*m_pRayCounterBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
         m_pCommand->AddBarrier(*m_pRayListBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
         m_pCommand->AddBarrier(m_pHIZRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
@@ -525,6 +553,10 @@ namespace ElysiaRenderer
         m_pCommand->AddBarrier(m_pIntersectionOutputRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         {
             BindCommon(passID);
+            BindEnvironmentAndPreExposure(passID);
+            m_pMaterial->SetFloat(ShaderIDs::g_Intensity,
+                                  sssrParam.intensity < 0.0f ? 0.0f : sssrParam.intensity,
+                                  passID);
             m_pMaterial->SetFloat4(ShaderIDs::g_TargetSize,
                                    GetScreenSize(m_cameraWidth, m_cameraHeight),
                                    passID);
@@ -537,6 +569,19 @@ namespace ElysiaRenderer
             m_pMaterial->SetUINT(ShaderIDs::g_SobolNoiseTexIndex,
                                 RenderPassResourceManager::GetInstance().Get<ShaderGlobalData>().sobolNoiseTex->
                                                  GetSRVResourceHeapIndex(),
+                                 passID);
+            const UINT maxMipLevel = m_HIZMipmapCount > 0 ? m_HIZMipmapCount - 1 : 0u;
+            const UINT mostDetailedMip = std::min(
+                ClampSSSRMostDetailedMip(static_cast<int>(sssrParam.mostDetailedMip)),
+                maxMipLevel);
+            m_pMaterial->SetUINT(ShaderIDs::g_MostDetailedMip,
+                                 mostDetailedMip,
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_MinTraversalOccupancy,
+                                 ClampSSSRMinTraversalOccupancy(static_cast<int>(sssrParam.minTraversalOccupancy)),
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_MaxMipLevel,
+                                 maxMipLevel,
                                  passID);
             m_pMaterial->SetUINT(ShaderIDs::g_MaxRayTrace,
                                  ClampSSSRMaxRaySteps(static_cast<int>(sssrParam.maxRaySteps)),
@@ -561,7 +606,8 @@ namespace ElysiaRenderer
 
     void SSSRPass::DoComposite()
     {
-        if (!m_pCameraColorRT)
+        const auto& envData = RenderPassResourceManager::GetInstance().Get<EnvironmentData>();
+        if (!m_pCameraColorRT || !envData.bBRDFLUTReady || !envData.pBRDFLUT)
             return;
 
         auto passID = SSSR_COMPOSITE_PASS;
@@ -576,6 +622,7 @@ namespace ElysiaRenderer
 
         const auto& sssrParam = UserData::GetInstance().sssrParameter;
 
+        m_pCommand->AddBarrier(envData.pBRDFLUT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
         m_pCommand->AddBarrier(m_pIntersectionOutputRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
         m_pCommand->AddBarrier(m_pCameraColorRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         {
@@ -593,6 +640,9 @@ namespace ElysiaRenderer
             m_pMaterial->SetUINT(ShaderIDs::g_CameraColorUAV,
                                  m_pCameraColorRT->GetUAVResourceHeapIndex(),
                                  passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_BRDFLUTIndex,
+                                 envData.pBRDFLUT->GetSRVResourceHeapIndex(),
+                                 passID);
             SetSpaceResource(passData, PER_PASS_SPACE);
 
             auto threadGroupSize = passData.GetKernelThreadGroupSizes();
@@ -605,5 +655,4 @@ namespace ElysiaRenderer
 
         m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("SSSR/") + passName).c_str());
     }
-
 }

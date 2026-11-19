@@ -10,6 +10,7 @@ namespace ElysiaCore
 namespace ElysiaRenderer
 {
     class RenderTexture;
+    struct RenderTextureDesc;
 }
 
 namespace ElysiaRenderer
@@ -69,9 +70,18 @@ namespace ElysiaRenderer
             UINT16 mipmapCount,
             const std::wstring& name);
 
+        RenderTexture* CreateRWCubeRenderTexture(
+            UINT64 size,
+            DXGI_FORMAT format,
+            bool enableRandomWrite,
+            UINT16 mipmapCount,
+            const std::wstring& name);
+
         void ReleaseRT(std::unique_ptr<RenderTexture>& pRT);
 
     private:
+        RenderTexture* CreateOrResizeRenderTexture(const RenderTextureDesc& desc);
+
         DX12Device* m_pDevice = nullptr;
         static std::unique_ptr<RenderTargetManager> m_instance;
         static std::once_flag m_initInstanceFlag;

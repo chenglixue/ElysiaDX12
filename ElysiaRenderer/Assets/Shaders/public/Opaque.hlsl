@@ -72,6 +72,9 @@ cbuffer PassConstant : register(b0, perPassSpace)
     float3 g_SkyLightColor;
     float3 g_SkyLightLowerColor;
     UINT g_SkyLightLowerHemisphere;
+    UINT g_BRDFLUTIndex;
+    UINT g_PrefilteredEnvMapIndex;
+    UINT g_EnableSpecularIBL;
 }
 
 
@@ -80,6 +83,7 @@ cbuffer PassConstant : register(b0, perPassSpace)
 #include <private\ShadingModel.hlsl>
 #include <private\LightCommon.hlsl>
 #include <private\Light.hlsl>
+#include <private\SpecularIBLCommon.hlsli>
 #include <public\GI\Irradiance.hlsl>
 
 float GetPreExposureScale()
@@ -211,8 +215,17 @@ PSOutput PS(PSInput i)
         skyDiffuse *= GBufferData.DiffuseColor;
         lighting.rgb += skyDiffuse * AO;
     }
-    // IBL += GetIBL(inputParam, GBufferData, mainLightData.toLight, g_AmbientIntensity, g_AmbientTint);
-    // IBL is already in lighting; only add emission here so Lit does not double GI.
+    if (g_EnableSpecularIBL != 0u && ShouldReceiveSpecularIndirect(GBufferData.ShadingModelID))
+    {
+        float NoV = saturate(dot(inputParam.NormalWS, -inputParam.ScreenVector));
+        float3 brdfTerm = EvaluateSplitSumBRDF(g_BRDFLUTIndex, GBufferData.SpecularColor, GBufferData.Roughness, NoV);
+        float3 prefilteredEnv = SamplePrefilteredEnvByDir(g_PrefilteredEnvMapIndex,
+                                                          reflect(inputParam.ScreenVector, inputParam.NormalWS),
+                                                          GBufferData.Roughness);
+        float specOcc = ComputeSpecularOcclusion(NoV, AO, GBufferData.Roughness);
+        lighting.rgb += prefilteredEnv * brdfTerm * specOcc;
+    }
+    // Emission
     lighting.rgb += GBufferData.SceneColor * AO;
 
     switch (g_DebugMode)

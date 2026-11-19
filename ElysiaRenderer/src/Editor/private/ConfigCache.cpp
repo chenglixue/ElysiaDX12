@@ -838,6 +838,12 @@ namespace ElysiaRenderer
         int samplesPerQuad = static_cast<int>(data.sssrParameter.samplesPerQuad);
         setInt("SSSR", "SamplesPerQuad", samplesPerQuad);
         data.sssrParameter.samplesPerQuad = ClampSSSRSamplesPerQuad(samplesPerQuad);
+        int mostDetailedMip = static_cast<int>(data.sssrParameter.mostDetailedMip);
+        setInt("SSSR", "MostDetailedMip", mostDetailedMip);
+        data.sssrParameter.mostDetailedMip = ClampSSSRMostDetailedMip(mostDetailedMip);
+        int minTraversalOccupancy = static_cast<int>(data.sssrParameter.minTraversalOccupancy);
+        setInt("SSSR", "MinTraversalOccupancy", minTraversalOccupancy);
+        data.sssrParameter.minTraversalOccupancy = ClampSSSRMinTraversalOccupancy(minTraversalOccupancy);
         int maxRaySteps = static_cast<int>(data.sssrParameter.maxRaySteps);
         setInt("SSSR", "MaxRaySteps", maxRaySteps);
         data.sssrParameter.maxRaySteps = ClampSSSRMaxRaySteps(maxRaySteps);
@@ -1665,6 +1671,8 @@ namespace ElysiaRenderer
         emitBool("SSSR", "Enable", data.sssrParameter.enable);
         emitFloat("SSSR", "RoughnessThreshold", data.sssrParameter.roughnessThreshold);
         emitInt("SSSR", "SamplesPerQuad", static_cast<int>(data.sssrParameter.samplesPerQuad));
+        emitInt("SSSR", "MostDetailedMip", static_cast<int>(data.sssrParameter.mostDetailedMip));
+        emitInt("SSSR", "MinTraversalOccupancy", static_cast<int>(data.sssrParameter.minTraversalOccupancy));
         emitInt("SSSR", "MaxRaySteps", static_cast<int>(data.sssrParameter.maxRaySteps));
         emitFloat("SSSR", "Thickness", data.sssrParameter.thickness);
         emitFloat("SSSR", "Intensity", data.sssrParameter.intensity);

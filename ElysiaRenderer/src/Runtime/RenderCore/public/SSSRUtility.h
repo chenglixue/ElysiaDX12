@@ -63,6 +63,8 @@ namespace ElysiaRenderer
         bool enable = true;
         float roughnessThreshold = 0.4f;
         UINT samplesPerQuad = 1;
+        UINT mostDetailedMip = 0;
+        UINT minTraversalOccupancy = 4;
         UINT maxRaySteps = 128;
         float thickness = 0.5f;
         float intensity = 1.0f;
@@ -76,6 +78,8 @@ namespace ElysiaRenderer
                                                     enable,
                                                     roughnessThreshold,
                                                     samplesPerQuad,
+                                                    mostDetailedMip,
+                                                    minTraversalOccupancy,
                                                     maxRaySteps,
                                                     thickness,
                                                     intensity,
@@ -91,6 +95,24 @@ namespace ElysiaRenderer
         if (samples >= 2)
             return 2;
         return 1;
+    }
+
+    inline UINT ClampSSSRMostDetailedMip(int mip)
+    {
+        if (mip < 0)
+            return 0;
+        if (mip > 5)
+            return 5;
+        return static_cast<UINT>(mip);
+    }
+
+    inline UINT ClampSSSRMinTraversalOccupancy(int occupancy)
+    {
+        if (occupancy < 0)
+            return 0;
+        if (occupancy > 32)
+            return 32;
+        return static_cast<UINT>(occupancy);
     }
 
     inline UINT ClampSSSRMaxRaySteps(int steps)

@@ -83,9 +83,15 @@ void DoSPD(UINT3 ID : SV_DispatchThreadID)
         return;
     }
     
-    const float2 SampleUV = (ReadPos + 1.f) * g_SourceSize.zw;
-    const float4 GatherDepth = GatherRedTexture2D(g_SourceTexIndex, SampleUV, ClampPointSampler);
-    const float MaxDepth = GetMinDepth(GatherDepth);
+    // g_SourceTexIndex is bound to the previous mip's UAV while m_pHIZRT is in UAV state.
+    RWTexture2D<float> SrcTex = ResourceDescriptorHeap[g_SourceTexIndex];
+    const uint2 maxPos = uint2(g_SourceSize.xy) - 1;
+    const float4 GatherDepth = float4(
+        SrcTex[min(ReadPos + uint2(0, 0), maxPos)],
+        SrcTex[min(ReadPos + uint2(1, 0), maxPos)],
+        SrcTex[min(ReadPos + uint2(0, 1), maxPos)],
+        SrcTex[min(ReadPos + uint2(1, 1), maxPos)]);
+    const float MinDepth = GetMinDepth(GatherDepth);
     
-    Elysia_Save_HIZ_Tex(WritePos, MaxDepth);
+    Elysia_Save_HIZ_Tex(WritePos, MinDepth);
 }

@@ -1,5 +1,6 @@
 #include "private\ShadingCommon.hlsl"
-#include "private/SSSR/SSSRCommon.hlsli"
+#include "private\SSSR\SSSRCommon.hlsli"
+#include "private\SpecularIBLCommon.hlsli"
 
 cbuffer PassConstant : register(b0, perPassSpace)
 {
@@ -20,7 +21,10 @@ cbuffer PassConstant : register(b0, perPassSpace)
     UINT g_IntersectionArgsBufferIndex;
     UINT g_TileClassifyDebugTexIndex;
     UINT g_TileClassifyDebugView;
-    
+
+    UINT g_PrefilteredEnvMapIndex;
+    UINT g_PreExposureScaleBufferIndex;
+    UINT g_PreExposureEnable;
 }
 
 #ifndef SSSR_TILE_CLASSIFY_GROUP_SIZE
@@ -94,25 +98,17 @@ void StoreRay(UINT RayIndex, UINT2 RayPos, bool bCopyHorizonal, bool bCopyVertic
 
 void SampleEnvironment(UINT2 ReadPos, float Roughness)
 {
-    float3 dimensions = GetTexture2DDimensions(SkyboxTexIndex);
-
-    const float MAX_REFLECTION_LOD = max(dimensions.z - 1.0f, 0.0f);
-    float lod = Roughness * MAX_REFLECTION_LOD;
-
     float2 sampleUV = ((float2)ReadPos + 0.5f) * g_TargetSize.zw;
     float sampleDepth = LoadTexture2D(OpaqueDepthIndex, ReadPos).r;
 
-    float3 normalWS = DecodeNormal(LoadTexture2D(GBuffer3Index, ReadPos));
+    float3 normalWS = normalize(DecodeNormal(LoadTexture2D(GBuffer3Index, ReadPos).xyz));
     float3 positionWS = ComputeWorldSpacePosition(sampleUV, sampleDepth, viewProjMatrix_I);
-    float3 viewDirWS = normalize(cameraPosWS - positionWS);
-
-    float3 R = 2 * dot(viewDirWS, normalWS) * normalWS - viewDirWS;
-    float4 specularIBL = SampleTextureCube_LOD(SkyboxTexIndex, R, ClampLinearSampler, lod);
+    float3 specularIBL = SamplePrefilteredEnv(g_PrefilteredEnvMapIndex, positionWS, normalWS, Roughness);
+    float preExposureScale = GetSpecularPreExposureScale(g_PreExposureScaleBufferIndex, g_PreExposureEnable);
 
     RWTexture2D<float4> IntersectionOutputTex = ResourceDescriptorHeap[g_IntersectionOutputTexIndex];
-    // Alpha 0: this is an IBL fallback already present in deferred lighting.
-    // Composite only adds intersection results with confidence > 0.
-    IntersectionOutputTex[ReadPos] = float4(specularIBL.rgb, 0.0f);
+    // Alpha 0 marks pure env IBL fallback; Composite reads and applies Split-Sum BRDF without SSR double-counting.
+    IntersectionOutputTex[ReadPos] = float4(specularIBL * preExposureScale, 0.0f);
 }
 
 void WriteTileClassifyDebug(UINT2 WritePos,
@@ -166,14 +162,23 @@ void TileClassify(UINT2 ReadPos, UINT2 WritePos, UINT2 GroupThreadID)
     float Roughness = GetRoughness(ReadPos);
     float SceneDepth = GetSceneDepth(ReadPos);
     float Linear01SceneDepth = Linear01Depth(SceneDepth, g_ZBufferParams);
+    UINT ShadingModelID = DecodeMaterialFlags(LoadTexture2D(GBuffer0Index, ReadPos).a);
 
     bool bOutWorkArea = SSSR_IsThreadOutWorkArea(ReadPos, g_TargetSize);
-    bool bDepthMatch = IsDepthMatch(Linear01SceneDepth);
+    bool bShadingModelMatch = ShouldReceiveSpecularIndirect(ShadingModelID);
+    bool bDepthMatch = IsDepthMatch(Linear01SceneDepth) && bShadingModelMatch;
     bool bRoughnessMatch = IsRoughnessMatch(Roughness);
 
     bool bValid = !bOutWorkArea && bDepthMatch && bRoughnessMatch;
+    bool bIsMirror = bValid && SSSR_IsMirrorReflection(Roughness);
     bool bIsBase = IsShootRay(ReadPos);
-    bool bShootRay = bValid && bIsBase;
+
+    uint laneIndex = WaveGetLaneIndex();
+    uint baseLane = g_SamplesPerQuad == 2u ? (laneIndex ^ 0b01u) : (laneIndex & ~0b11u);
+    bool bBaseCanShare = WaveReadLaneAt(bValid && !bIsMirror, baseLane);
+
+    // Mirrors always trace per-pixel; glossy silhouette pixels promote if their quad base is invalid or a mirror.
+    bool bShootRay = bValid && (bIsBase || bIsMirror || !bBaseCanShare);
 
     UINT SumShootRayInThreadGroup = WaveActiveCountBits(bShootRay);
     UINT CurrThreadIndex = WavePrefixCountBits(bShootRay);
@@ -184,10 +189,11 @@ void TileClassify(UINT2 ReadPos, UINT2 WritePos, UINT2 GroupThreadID)
     }
     BaseThreadIndex = WaveReadLaneFirst(BaseThreadIndex);
 
-    bool bNeedCopy = bValid && !bIsBase;
-    bool bCopyHorizonal = g_SamplesPerQuad != 4 && bShootRay && WaveReadLaneAt(bNeedCopy, WaveGetLaneIndex() ^ 0b01);
-    bool bCopyVertical = g_SamplesPerQuad == 1 && bShootRay && WaveReadLaneAt(bNeedCopy, WaveGetLaneIndex() ^ 0b10);
-    bool bCopyDiagonal = g_SamplesPerQuad == 1 && bShootRay && WaveReadLaneAt(bNeedCopy, WaveGetLaneIndex() ^ 0b11);
+    bool bNeedCopy = bValid && !bIsBase && !bIsMirror && bBaseCanShare;
+    bool bCopySource = bShootRay && !bIsMirror;
+    bool bCopyHorizonal = g_SamplesPerQuad != 4u && bCopySource && WaveReadLaneAt(bNeedCopy, laneIndex ^ 0b01u);
+    bool bCopyVertical = g_SamplesPerQuad == 1u && bCopySource && WaveReadLaneAt(bNeedCopy, laneIndex ^ 0b10u);
+    bool bCopyDiagonal = g_SamplesPerQuad == 1u && bCopySource && WaveReadLaneAt(bNeedCopy, laneIndex ^ 0b11u);
 
     BRANCH
     if (bShootRay)

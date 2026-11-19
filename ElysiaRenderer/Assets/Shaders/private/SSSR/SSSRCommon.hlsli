@@ -70,50 +70,57 @@ void UnpackRayData(UINT packed,
     copyDiagonal = (packed >> 31) & 0b1;
 }
 
-float2 SSSR_GetMipResolution(float2 screen_dimensions, int mip_level)
+float2 SSSR_GetMipResolution(float2 screen_dimensions, uint mip_level)
 {
-    return screen_dimensions * pow(0.5, mip_level);
+    return screen_dimensions * exp2(-float(mip_level));
 }
 
-void SSSR_InitialAdvanceRay(float3 origin, float3 direction, float3 inv_direction, float2 current_mip_resolution, float2 current_mip_resolution_inv, float2 floor_offset, float2 uv_offset, out float3 CurrPos, out float CurrT)
+void SSSR_InitialAdvanceRay(float3 origin,
+                            float3 direction,
+                            float3 inv_direction,
+                            float2 current_mip_resolution,
+                            float2 current_mip_resolution_inv,
+                            float2 floor_offset,
+                            float2 uv_offset,
+                            out float3 CurrPos,
+                            out float CurrT)
 {
     float2 current_mip_position = current_mip_resolution * origin.xy;
     float2 XYPlane = floor(current_mip_position) + floor_offset;
 
     XYPlane = XYPlane * current_mip_resolution_inv + uv_offset;
 
-    float2 t = XYPlane * inv_direction.xy - origin.xy * inv_direction.xy;
+    float2 t = (XYPlane - origin.xy) * inv_direction.xy;
     CurrT = min(t.x, t.y);
     CurrPos = origin + CurrT * direction;
 }
 
-bool SSSR_AdvanceRay(float3 origin, float3 direction, float3 inv_direction, float2 current_mip_position, float2 current_mip_resolution_inv, float2 floor_offset, float2 uv_offset, float surface_z, inout float3 position, inout float current_t) {
+bool SSSR_AdvanceRay(float3 origin,
+                     float3 direction,
+                     float3 inv_direction,
+                     float2 current_mip_position,
+                     float2 current_mip_resolution_inv,
+                     float2 floor_offset,
+                     float2 uv_offset,
+                     float surface_z,
+                     inout float3 position,
+                     inout float current_t)
+{
     // Create boundary planes
     float2 xy_plane = floor(current_mip_position) + floor_offset;
     xy_plane = xy_plane * current_mip_resolution_inv + uv_offset;
     float3 boundary_planes = float3(xy_plane, surface_z);
 
-    // Intersect ray with the half box that is pointing away from the ray origin.
     // o + d * t = p' => t = (p' - o) / d
-    float3 t = boundary_planes * inv_direction - origin * inv_direction;
+    float3 t = (boundary_planes - origin) * inv_direction;
 
     // Prevent using z plane when shooting out of the depth buffer.
-#ifdef FFX_SSSR_INVERTED_DEPTH_RANGE
-    t.z = direction.z < 0 ? t.z : FLT_MAX;
-#else
     t.z = direction.z > 0 ? t.z : FLT_MAX;
-#endif
 
     // Choose nearest intersection with a boundary.
     float t_min = min(min(t.x, t.y), t.z);
 
-#ifdef FFX_SSSR_INVERTED_DEPTH_RANGE
-    // Larger z means closer to the camera.
-    bool above_surface = surface_z < position.z;
-#else
-    // Smaller z means closer to the camera.
     bool above_surface = surface_z > position.z;
-#endif
 
     // Decide whether we are able to advance the ray until we hit the xy boundaries or if we had to clamp it at the surface.
     // We use the asuint comparison to avoid NaN / Inf logic, also we actually care about bitwise equality here to see if t_min is the t.z we fed into the min3 above.
@@ -128,5 +135,13 @@ bool SSSR_AdvanceRay(float3 origin, float3 direction, float3 inv_direction, floa
     return skipped_tile;
 }
 
+#ifndef MIRROR_ROUGHNESS_THRESHOLD
+#define MIRROR_ROUGHNESS_THRESHOLD 0.0001f
+#endif
+
+bool SSSR_IsMirrorReflection(float roughness)
+{
+    return roughness < MIRROR_ROUGHNESS_THRESHOLD;
+}
 
 #endif

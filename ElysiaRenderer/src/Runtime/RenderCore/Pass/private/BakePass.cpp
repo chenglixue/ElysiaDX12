@@ -110,6 +110,34 @@ namespace ElysiaRenderer
                 });
             m_bIsBakeSHCoefficients = false;
         }
+
+        auto* prevBRDFLUT = m_GIData.pBRDFLUT;
+        m_GIData.pBRDFLUT = RenderTargetManager::GetInstance().CreateRWRenderTexture(
+            m_BRDFLUTSize,
+            m_BRDFLUTSize,
+            DXGI_FORMAT_R16G16_FLOAT,
+            true,
+            1,
+            L"PreIntegrateBRDFLUT");
+        if (m_GIData.pBRDFLUT != prevBRDFLUT)
+        {
+            m_bIsBakeBRDFLUT = false;
+            m_GIData.bBRDFLUTReady = false;
+        }
+
+        auto* prevPrefilteredEnvMap = m_GIData.pPrefilteredEnvMap;
+        m_GIData.pPrefilteredEnvMap = RenderTargetManager::GetInstance().CreateRWCubeRenderTexture(
+            m_PrefilteredEnvSize,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+            true,
+            m_PrefilteredEnvMipCount,
+            L"PrefilteredEnvMap");
+        if (m_GIData.pPrefilteredEnvMap != prevPrefilteredEnvMap)
+        {
+            m_bIsBakePrefilteredEnvMap = false;
+            m_GIData.bPrefilteredEnvMapReady = false;
+        }
+
         RenderPassResourceManager::GetInstance().Create<EnvironmentData>(&m_GIData);
 
         m_shaderPasses.assign(std::begin(PassData), std::end(PassData));
@@ -148,6 +176,8 @@ namespace ElysiaRenderer
         m_pGPUTimer = context.pGPUTimer;
 
         DoSobolNoise();
+        DoPreIntegrateBRDF();
+        DoPrefilterEnvMap();
         DoSHCoefficients();
         DoPreIntegrateSSSLUT();
         DoIntegrateSSSNDFLUT();
@@ -181,6 +211,102 @@ namespace ElysiaRenderer
 
         m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("Sobol Noise/") + passName).c_str());
 
+    }
+
+    void BakePass::DoPreIntegrateBRDF()
+    {
+        if (m_bIsBakeBRDFLUT || !m_GIData.pBRDFLUT)
+            return;
+
+        auto passID = CS_PRE_INTEGRATE_BRDF;
+        auto& passData = m_pMaterial->GetPassData(passID);
+        auto passName = passData.Name.c_str();
+        PIXHelper pix(m_pCommand->GetCommandList(), passName);
+
+        PipelineInfo pipelineStateData{};
+        pipelineStateData.m_pipelineStateObject = passData.pPipelineStateObject;
+        m_pCommand->SetPipeline(pipelineStateData);
+        SetSpaceResource(passData, PER_FRAME_SPACE);
+
+        auto* targetRT = m_GIData.pBRDFLUT;
+        m_pCommand->AddBarrier(targetRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        {
+            m_pMaterial->SetFloat4(ShaderIDs::g_TargetSize,
+                                   GetScreenSize(m_BRDFLUTSize, m_BRDFLUTSize),
+                                   passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_BRDFLUTUAVIndex,
+                                 targetRT->GetUAVResourceHeapIndex(),
+                                 passID);
+            SetSpaceResource(passData, PER_PASS_SPACE);
+
+            auto threadGroupSize = passData.GetKernelThreadGroupSizes();
+            m_pCommand->Dispatch(CeilDivide(m_BRDFLUTSize, threadGroupSize.x),
+                                 CeilDivide(m_BRDFLUTSize, threadGroupSize.y),
+                                 1);
+        }
+        m_pCommand->AddBarrier(targetRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        m_bIsBakeBRDFLUT = true;
+        m_GIData.bBRDFLUTReady = true;
+        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("Bake/") + passName).c_str());
+    }
+
+    void BakePass::DoPrefilterEnvMap()
+    {
+        auto& skyboxTex = RenderPassResourceManager::GetInstance().Get<ShaderGlobalData>().skyboxTex;
+        auto* skyboxResource = TextureManager::GetInstance().GetTexture(skyboxTex);
+        if (!skyboxResource || !skyboxResource->GetIsReady() || !m_GIData.pPrefilteredEnvMap)
+            return;
+
+        const UINT skyboxHeapIndex = skyboxTex.GetResourceHeapIndex();
+        if (m_bIsBakePrefilteredEnvMap && m_BakedSkyboxHeapIndex == skyboxHeapIndex)
+            return;
+
+        auto passID = CS_PREFILTER_ENVMAP;
+        auto& passData = m_pMaterial->GetPassData(passID);
+        auto passName = passData.Name.c_str();
+        PIXHelper pix(m_pCommand->GetCommandList(), passName);
+
+        PipelineInfo pipelineStateData{};
+        pipelineStateData.m_pipelineStateObject = passData.pPipelineStateObject;
+        m_pCommand->SetPipeline(pipelineStateData);
+        SetSpaceResource(passData, PER_FRAME_SPACE);
+
+        auto* targetRT = m_GIData.pPrefilteredEnvMap;
+        m_pCommand->AddBarrier(targetRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        {
+            auto threadGroupSize = passData.GetKernelThreadGroupSizes();
+            for (UINT16 mip = 0; mip < m_PrefilteredEnvMipCount; ++mip)
+            {
+                const UINT mipSize = (m_PrefilteredEnvSize >> mip) > 1u ? (m_PrefilteredEnvSize >> mip) : 1u;
+                const float roughness = m_PrefilteredEnvMipCount > 1
+                                            ? static_cast<float>(mip) / static_cast<float>(m_PrefilteredEnvMipCount - 1)
+                                            : 0.0f;
+
+                m_pMaterial->SetFloat4(ShaderIDs::g_TargetSize,
+                                       GetScreenSize(mipSize, mipSize),
+                                       passID);
+                m_pMaterial->SetFloat(ShaderIDs::g_Roughness, roughness, passID);
+                m_pMaterial->SetUINT(ShaderIDs::g_PrefilteredEnvMipUAVIndex,
+                                     targetRT->GetUAVResourceHeapIndex(mip),
+                                     passID);
+                m_pMaterial->SetUINT(ShaderIDs::g_SourceEnvTexIndex,
+                                     skyboxHeapIndex,
+                                     passID);
+                SetSpaceResource(passData, PER_PASS_SPACE);
+
+                m_pCommand->Dispatch(CeilDivide(mipSize, threadGroupSize.x),
+                                     CeilDivide(mipSize, threadGroupSize.y),
+                                     6);
+            }
+            m_pCommand->AddUAVBarrier(targetRT, false);
+        }
+        m_pCommand->AddBarrier(targetRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        m_bIsBakePrefilteredEnvMap = true;
+        m_BakedSkyboxHeapIndex = skyboxHeapIndex;
+        m_GIData.bPrefilteredEnvMapReady = true;
+        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("Bake/") + passName).c_str());
     }
 
     void BakePass::DoPreIntegrateSSSLUT()

@@ -364,7 +364,9 @@ namespace ElysiaRenderer
         texResource->SetName(name.c_str());
         /// 
 
-        std::vector<D3D12_RESOURCE_STATES> usageStates{desc.MipLevels, usageState};
+        const UINT subresourceCount =
+            static_cast<UINT>(desc.MipLevels) * (desc.DepthOrArraySize > 1 ? desc.DepthOrArraySize : 1);
+        std::vector<D3D12_RESOURCE_STATES> usageStates{subresourceCount, usageState};
         auto newTex = std::make_unique<DX12TextureResource>(texResource, usageStates, allocation);
 
         if (hasSRV)
@@ -470,9 +472,20 @@ namespace ElysiaRenderer
             {
                 D3D12_UNORDERED_ACCESS_VIEW_DESC UAVDesc{};
                 UAVDesc.Format = shaderResourceViewFormat;
-                UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-                UAVDesc.Texture2D.MipSlice = i;
-                UAVDesc.Texture2D.PlaneSlice = 0;
+                if (desc.DepthOrArraySize > 1)
+                {
+                    UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+                    UAVDesc.Texture2DArray.MipSlice = i;
+                    UAVDesc.Texture2DArray.FirstArraySlice = 0;
+                    UAVDesc.Texture2DArray.ArraySize = desc.DepthOrArraySize;
+                    UAVDesc.Texture2DArray.PlaneSlice = 0;
+                }
+                else
+                {
+                    UAVDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+                    UAVDesc.Texture2D.MipSlice = i;
+                    UAVDesc.Texture2D.PlaneSlice = 0;
+                }
 
                 auto newUAVHandle = m_pDevice->GetSRVStageHeap()->NewDescriptorHeapHandle();
                 newTex->SetUAVDescriptor(newUAVHandle, i);

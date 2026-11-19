@@ -26,6 +26,7 @@
 #include "Runtime/RenderCore/public/RenderPassResourceManager.h"
 #include "Runtime/RenderCore/public/RenderTargetManager.h"
 #include "Runtime/RenderCore/public/ShaderVariantManager.h"
+#include "Runtime/RenderCore/public/SSSRUtility.h"
 
 namespace ElysiaRenderer
 {
@@ -226,17 +227,45 @@ namespace ElysiaRenderer
                              RenderPassResourceManager::GetInstance().Get<ShaderGlobalData>().sobolNoiseTex->
                                                                       GetSRVResourceHeapIndex(),
                              passID);
+        const auto& userData = UserData::GetInstance();
+        const auto& envData = RenderPassResourceManager::GetInstance().Get<EnvironmentData>();
+        const auto& skyboxTex = RenderPassResourceManager::GetInstance().Get<ShaderGlobalData>().skyboxTex;
+        const bool useSSSR =
+            userData.sssrParameter.enable &&
+            !IsSSSRIntersectionDebugActive(userData.debugMode, userData.sssrParameter);
+        const bool enableSpecularIBL =
+            (!useSSSR) && envData.bBRDFLUTReady && envData.pBRDFLUT != nullptr;
+        const UINT brdfLUTIndex =
+            envData.pBRDFLUT ? envData.pBRDFLUT->GetSRVResourceHeapIndex() : 0u;
+        const UINT prefilteredEnvIndex =
+            (envData.bPrefilteredEnvMapReady && envData.pPrefilteredEnvMap)
+                ? envData.pPrefilteredEnvMap->GetSRVResourceHeapIndex()
+                : skyboxTex.GetResourceHeapIndex();
+
+        m_pMaterial->SetUINT(ShaderIDs::g_BRDFLUTIndex, brdfLUTIndex, passID);
+        m_pMaterial->SetUINT(ShaderIDs::g_PrefilteredEnvMapIndex, prefilteredEnvIndex, passID);
+        m_pMaterial->SetUINT(ShaderIDs::g_EnableSpecularIBL, enableSpecularIBL ? 1u : 0u, passID);
         m_pMaterial->SetUINT(ShaderIDs::g_PreExposureScaleBufferIndex,
                              RenderPassResourceManager::GetInstance().Get<AutoExposureData>().pPreExposureBuffer->GetUAVResourceHeapIndex(),
                              passID);
         m_pMaterial->SetUINT(ShaderIDs::g_PreExposureEnable,
-                             UsePreExposure(UserData::GetInstance().autoExposureParameter) ? 1u : 0u,
+                             UsePreExposure(userData.autoExposureParameter) ? 1u : 0u,
                              passID);
         SetSpaceResource(passData, PER_PASS_SPACE);
         SetSpaceResource(passData, PER_FRAME_SPACE);
 
+        if (enableSpecularIBL && envData.pBRDFLUT)
+        {
+            m_pCommand->AddBarrier(envData.pBRDFLUT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, false);
+            if (envData.bPrefilteredEnvMapReady && envData.pPrefilteredEnvMap)
+            {
+                m_pCommand->AddBarrier(envData.pPrefilteredEnvMap,
+                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                       false);
+            }
+        }
         m_pCommand->AddBarrier(m_pCameraColorRT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        m_pCommand->AddBarrier(*RenderPassResourceManager::GetInstance().Get<EnvironmentData>().pSHCoefficientsBuffer,
+        m_pCommand->AddBarrier(*envData.pSHCoefficientsBuffer,
                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
         m_pCommand->SetDefaultViewportAndScissor(ElysiaHelper::UINT2(m_cameraWidth, m_cameraHeight));
@@ -244,8 +273,18 @@ namespace ElysiaRenderer
 
         m_pCommand->DrawFullScreenTriangle();
 
+        if (enableSpecularIBL && envData.pBRDFLUT)
+        {
+            m_pCommand->AddBarrier(envData.pBRDFLUT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
+            if (envData.bPrefilteredEnvMapReady && envData.pPrefilteredEnvMap)
+            {
+                m_pCommand->AddBarrier(envData.pPrefilteredEnvMap,
+                                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                       false);
+            }
+        }
         m_pCommand->AddBarrier(m_pCameraColorRT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        m_pCommand->AddBarrier(*RenderPassResourceManager::GetInstance().Get<EnvironmentData>().pSHCoefficientsBuffer,
+        m_pCommand->AddBarrier(*envData.pSHCoefficientsBuffer,
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
         m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("Lighting/") + passName).c_str());

@@ -192,7 +192,6 @@ namespace ElysiaRenderer
         UINT16 mipmapCount,
         const std::wstring& name)
     {
-        auto nameHash = xxh::GetHash(name);
         RenderTextureDesc desc{};
         desc.Width = width;
         desc.Height = height;
@@ -200,12 +199,39 @@ namespace ElysiaRenderer
         desc.Name = name;
         desc.EnableRandomWrite = enableRandomWrite;
         desc.MipmapLevels = mipmapCount;
+        return CreateOrResizeRenderTexture(desc);
+    }
+
+    RenderTexture* RenderTargetManager::CreateRWCubeRenderTexture(
+        UINT64 size,
+        DXGI_FORMAT format,
+        bool enableRandomWrite,
+        UINT16 mipmapCount,
+        const std::wstring& name)
+    {
+        RenderTextureDesc desc{};
+        desc.Width = size;
+        desc.Height = size;
+        desc.Format = format;
+        desc.Name = name;
+        desc.EnableRandomWrite = enableRandomWrite;
+        desc.Dimension = TextureDimension::Cube;
+        desc.MipmapLevels = mipmapCount;
+        return CreateOrResizeRenderTexture(desc);
+    }
+
+    RenderTexture* RenderTargetManager::CreateOrResizeRenderTexture(const RenderTextureDesc& desc)
+    {
+        auto nameHash = xxh::GetHash(desc.Name);
+        const UINT16 expectedArraySize =
+            desc.Dimension == TextureDimension::Cube ? 6 : static_cast<UINT16>(desc.ArraySize);
 
         if (m_renderTextures.contains(nameHash))
         {
             auto RT = GetRenderTexture(nameHash);
-            if (width == RT->GetWidth() && height == RT->GetHeight() && format == RT->GetFormat() &&
-                mipmapCount == RT->GetResource()->GetDesc().MipLevels)
+            const auto existingDesc = RT->GetResource()->GetDesc();
+            if (desc.Width == RT->GetWidth() && desc.Height == RT->GetHeight() && desc.Format == RT->GetFormat() &&
+                desc.MipmapLevels == existingDesc.MipLevels && expectedArraySize == existingDesc.DepthOrArraySize)
             {
                 return RT;
             }
