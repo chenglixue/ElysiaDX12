@@ -50,18 +50,18 @@ void Composite(uint3 id : SV_DispatchThreadID)
     float3 normalVS = TransformNormalFromWSToVS(worldNormal, viewMatrix).xyz;
     float NoV = saturate(dot(normalVS, viewDirVS));
 
-    // IntersectionOutputTex already stores lerp(envIBL, ssrRadiance, confidence) for rays
-    // and prefiltered envIBL (with confidence 0) for rough fallbacks, both pre-exposed.
+    // IntersectionOutputTex stores pre-exposed reflection radiance in RGB.
+    // Its alpha follows AMD FidelityFX SSSR and contains world-space ray length
+    // for DNSR temporal reprojection, so it is not a confidence channel.
     float4 reflection = LoadTexture2D(g_IntersectionOutputTexIndex, pixelPos);
     float3 specularRadiance = max(reflection.rgb, 0.0f);
-    float confidence = saturate(reflection.a);
 
     float ao = 1.0f;
     if (g_EnableAO)
     {
         ao = SampleTexture2D_LOD(g_AOIndex, uv, WarpPointSampler, 0.0f).r;
     }
-    float specOcc = lerp(ComputeSpecularOcclusion(NoV, ao, roughness), 1.0f, confidence);
+    float specOcc = ComputeSpecularOcclusion(NoV, ao, roughness);
     float3 brdfTerm = EvaluateSplitSumBRDF(g_BRDFLUTIndex, specularColor, roughness, NoV);
     float3 add = specularRadiance * brdfTerm * specOcc;
 

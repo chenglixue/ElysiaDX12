@@ -209,7 +209,7 @@ float3 RayMarch(float3 StartPosUV,
 {
     bHit = false;
 
-    // 光线垂直屏幕
+    // Ray is nearly perpendicular to screen.
     float2 dirXY = ReflectDirUV.xy;
     float dirLen = length(dirXY);
     BRANCH
@@ -379,19 +379,27 @@ void DoIntersect(UINT3 GroupPos : SV_GroupID,
     bool bHit = false;
     float3 HitPosUV = RayMarch(RayOriginScreenspaceUV, ReflectDirUV, g_TargetSize.xy, MostDetailMip, bIsMirror, bHit);
 
+    float safeHitZ = max(HitPosUV.z, 1e-5f);
+    float3 HitVS = ComputeViewSpacePosition(HitPosUV.xy, safeHitZ, projMatrix_I);
+    float worldRayLength = clamp(length(HitVS - PositionVS), 0.0f, 65000.0f);
+    if (!bHit || any(isnan(HitVS)) || any(isinf(HitVS)))
+    {
+        worldRayLength = 1000.0f;
+    }
+
     float confidence = bHit ? SSSR_ValidateHit(HitPosUV, ScreenUV, ReflectDirWS, g_TargetSize.xy, g_Thickness) : 0.0f;
     float3 ReflectionRadiance = 0.0f;
     if (confidence > 0.0f)
     {
-        // Camera Color is already pre-exposed in Opaque / Skybox.
-        ReflectionRadiance = max(SampleTexture2D_LOD(g_CameraColorTexIndex, HitPosUV.xy, ClampLinearSampler, 0).rgb, 0.0f);
+        ReflectionRadiance = max(SampleTexture2D_LOD(g_CameraColorTexIndex, HitPosUV.xy, ClampLinearSampler, 0).rgb,
+                                 0.0f);
     }
 
-    float blendAlpha = confidence * saturate(g_Intensity);
     float3 ssrRadiance = ReflectionRadiance * (g_Intensity > 1.0f ? g_Intensity : 1.0f);
-    float3 blendedReflection = lerp(envIBL, ssrRadiance, blendAlpha);
+    float3 blendedReflection = lerp(envIBL, ssrRadiance, confidence);
+    blendedReflection = ssrRadiance;
 
-    float4 new_sample = float4(blendedReflection, confidence);
+    float4 new_sample = float4(blendedReflection, worldRayLength);
     RWTexture2D<float4> IntersectionOutputTex = ResourceDescriptorHeap[g_IntersectionOutputTexIndex];
     IntersectionOutputTex[SamplePos] = new_sample;
 

@@ -849,6 +849,17 @@ namespace ElysiaRenderer
         data.sssrParameter.maxRaySteps = ClampSSSRMaxRaySteps(maxRaySteps);
         setFloat("SSSR", "Thickness", data.sssrParameter.thickness);
         setFloat("SSSR", "Intensity", data.sssrParameter.intensity);
+        setBool("SSSR", "EnableDenoise", data.sssrParameter.enableDenoise);
+        setBool("SSSR", "EnableVarianceGuidedTracing", data.sssrParameter.enableVarianceGuidedTracing);
+        setFloat("SSSR", "TemporalStabilityFactor", data.sssrParameter.temporalStabilityFactor);
+        data.sssrParameter.temporalStabilityFactor =
+            ClampSSSRTemporalStability(data.sssrParameter.temporalStabilityFactor);
+        setFloat("SSSR", "TemporalVarianceThreshold", data.sssrParameter.temporalVarianceThreshold);
+        data.sssrParameter.temporalVarianceThreshold =
+            ClampSSSRVarianceThreshold(data.sssrParameter.temporalVarianceThreshold);
+        int maxAccumulatedSamples = static_cast<int>(data.sssrParameter.maxAccumulatedSamples);
+        setInt("SSSR", "MaxAccumulatedSamples", maxAccumulatedSamples);
+        data.sssrParameter.maxAccumulatedSamples = ClampSSSRMaxAccumulatedSamples(maxAccumulatedSamples);
         setEnum("SSSR", "DebugTarget", data.sssrParameter.debugTarget, kSSSRDebugTargets);
         setEnum("SSSR", "TileClassifyDebugView", data.sssrParameter.tileClassifyDebugView, kSSSRTileClassifyDebugViews);
         NormalizeSSSRDebugMode(data.debugMode, data.sssrParameter);
@@ -1676,6 +1687,11 @@ namespace ElysiaRenderer
         emitInt("SSSR", "MaxRaySteps", static_cast<int>(data.sssrParameter.maxRaySteps));
         emitFloat("SSSR", "Thickness", data.sssrParameter.thickness);
         emitFloat("SSSR", "Intensity", data.sssrParameter.intensity);
+        emitBool("SSSR", "EnableDenoise", data.sssrParameter.enableDenoise);
+        emitBool("SSSR", "EnableVarianceGuidedTracing", data.sssrParameter.enableVarianceGuidedTracing);
+        emitFloat("SSSR", "TemporalStabilityFactor", data.sssrParameter.temporalStabilityFactor);
+        emitFloat("SSSR", "TemporalVarianceThreshold", data.sssrParameter.temporalVarianceThreshold);
+        emitInt("SSSR", "MaxAccumulatedSamples", static_cast<int>(data.sssrParameter.maxAccumulatedSamples));
         emitEnum("SSSR", "DebugTarget", data.sssrParameter.debugTarget, kSSSRDebugTargets);
         emitEnum("SSSR", "TileClassifyDebugView", data.sssrParameter.tileClassifyDebugView, kSSSRTileClassifyDebugViews);
 

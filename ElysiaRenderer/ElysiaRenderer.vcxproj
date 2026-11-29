@@ -545,7 +545,10 @@
         </None>
         <None Include="Assets\Shaders\public\PostProcess\AutoExposure\CS_AutoExposure.hlsl"/>
         <None Include="Assets\Shaders\public\PostProcess\AutoExposure\CS_AutoExposureVisualize.hlsl"/>
-        <None Include="Assets\Shaders\public\PostProcess\SSSR\CS_SPD.hlsl" />
+        <None Include="Assets\Shaders\public\PostProcess\SSSR\CS_SPD.hlsl"/>
+        <None Include="Assets\Shaders\public\PostProcess\SSSR\CS_Reproject.hlsl"/>
+        <None Include="Assets\Shaders\public\PostProcess\SSSR\CS_Prefilter.hlsl"/>
+        <None Include="Assets\Shaders\public\PostProcess\SSSR\CS_ResolveTemporal.hlsl"/>
         <ClCompile Include="src\Editor\private\ConfigCache.cpp"/>
         <ClCompile Include="src\Editor\private\IMGUIDrawer.cpp">
             <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>

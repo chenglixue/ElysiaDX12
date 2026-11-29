@@ -68,6 +68,11 @@ namespace ElysiaRenderer
         UINT maxRaySteps = 128;
         float thickness = 0.5f;
         float intensity = 1.0f;
+        bool enableDenoise = true;
+        bool enableVarianceGuidedTracing = true;
+        float temporalStabilityFactor = 0.7f;
+        float temporalVarianceThreshold = 0.0005f;
+        UINT maxAccumulatedSamples = 32;
         int debugMip = 0;
         bool debugValidate = false;
         SSSRDebugTarget debugTarget = SSSRDebugTarget::None;
@@ -83,6 +88,11 @@ namespace ElysiaRenderer
                                                     maxRaySteps,
                                                     thickness,
                                                     intensity,
+                                                    enableDenoise,
+                                                    enableVarianceGuidedTracing,
+                                                    temporalStabilityFactor,
+                                                    temporalVarianceThreshold,
+                                                    maxAccumulatedSamples,
                                                     debugMip,
                                                     debugValidate,
                                                     debugTarget,
@@ -122,6 +132,33 @@ namespace ElysiaRenderer
         if (steps > 1024)
             return 1024;
         return static_cast<UINT>(steps);
+    }
+
+    inline float ClampSSSRTemporalStability(float value)
+    {
+        if (value < 0.0f)
+            return 0.0f;
+        if (value > 1.0f)
+            return 1.0f;
+        return value;
+    }
+
+    inline float ClampSSSRVarianceThreshold(float value)
+    {
+        if (value < 0.0f)
+            return 0.0f;
+        if (value > 1.0f)
+            return 1.0f;
+        return value;
+    }
+
+    inline UINT ClampSSSRMaxAccumulatedSamples(int samples)
+    {
+        if (samples < 1)
+            return 1;
+        if (samples > 64)
+            return 64;
+        return static_cast<UINT>(samples);
     }
 
     // Migrate legacy DebugMode::SSSRHIZ / SSSRTileClassify into DebugMode::SSSR + debugTarget.

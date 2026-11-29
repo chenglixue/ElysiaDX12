@@ -223,7 +223,7 @@ PSOutput PS(PSInput i)
                                                           reflect(inputParam.ScreenVector, inputParam.NormalWS),
                                                           GBufferData.Roughness);
         float specOcc = ComputeSpecularOcclusion(NoV, AO, GBufferData.Roughness);
-        lighting.rgb += prefilteredEnv * brdfTerm * specOcc;
+        // lighting.rgb += prefilteredEnv * brdfTerm * specOcc;
     }
     // Emission
     lighting.rgb += GBufferData.SceneColor * AO;
@@ -234,7 +234,7 @@ PSOutput PS(PSInput i)
         o.target0 = float4(IBL, 1.f);
         return o;
     }
-    
+
     float PreExposureScale = GetPreExposureScale();
     o.target0 = lighting * PreExposureScale;
     return o;

@@ -12,6 +12,7 @@ float4 SampleTexture2D(UINT textureIndex, float2 uv, UINT samplerStateIndex)
 
     return SampleTex.Sample(Sampler, uv);
 }
+
 float4 SampleTexture2D(UINT textureIndex, float2 uv, SamplerState samplerState)
 {
     Texture2D<float4> SampleTex = ResourceDescriptorHeap[textureIndex];
@@ -26,12 +27,14 @@ float4 SampleTexture2D_LOD(UINT textureIndex, float2 uv, UINT samplerStateIndex,
 
     return SampleTex.SampleLevel(Sampler, uv, LOD);
 }
+
 float4 SampleTexture2D_LOD(UINT textureIndex, float2 uv, SamplerState sampler, float LOD)
 {
     Texture2D<float4> SampleTex = ResourceDescriptorHeap[textureIndex];
 
     return SampleTex.SampleLevel(sampler, uv, LOD);
 }
+
 float4 SampleTexture2D_ForcedLOD(uint texIndex, float2 uv, SamplerState s, float targetLOD)
 {
     Texture2D<float4> tex = ResourceDescriptorHeap[texIndex];

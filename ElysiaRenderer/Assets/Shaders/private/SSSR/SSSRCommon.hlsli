@@ -139,9 +139,33 @@ bool SSSR_AdvanceRay(float3 origin,
 #define MIRROR_ROUGHNESS_THRESHOLD 0.0001f
 #endif
 
+#define DNSR_SSSR_REPROJECTION_NORMAL_SIMILARITY_THRESHOLD 0.9999f
+#define FFX_DNSR_REFLECTIONS_REPROJECT_SURFACE_DISCARD_VARIANCE_WEIGHT 1.5
+
 bool SSSR_IsMirrorReflection(float roughness)
 {
     return roughness < MIRROR_ROUGHNESS_THRESHOLD;
 }
 
+uint DNSR_SSSR_PackFloat16(min16float2 v)
+{
+    uint2 p = f32tof16(float2(v));
+    return p.x | (p.y << 16);
+}
+
+min16float2 DNSR_SSSR_UnpackFloat16(uint a)
+{
+    float2 tmp = f16tof32(uint2(a & 0xFFFF, a >> 16));
+    return min16float2(tmp);
+}
+
+uint2 DNSR_SSSR_PackFloat16_4(min16float4 v)
+{
+    return uint2(DNSR_SSSR_PackFloat16(v.xy), DNSR_SSSR_PackFloat16(v.zw));
+}
+
+min16float4 DNSR_SSSR_UnpackFloat16_4(uint2 a)
+{
+    return min16float4(DNSR_SSSR_UnpackFloat16(a.x), DNSR_SSSR_UnpackFloat16(a.y));
+}
 #endif

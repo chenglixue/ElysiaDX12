@@ -1,306 +1,295 @@
 #include "private\ShadingCommon.hlsl"
 
-#define GROUP_SIZE 8
+#define CULL_GROUP_SIZE 64
 
 cbuffer PassConstant : register(b0, perPassSpace)
 {
     Matrix viewProjMatrix;
+    Matrix preViewProjMatrix;
 
     Vector4 g_HIZTexSize;
-    Vector4 g_FrustumMaxPoint;
-    Vector4 g_FrustumMinPoint;
+    Vector4 g_FrustumPlanes[6];
 
     UINT g_TotalObjectCount;
     UINT g_AABBInstanceDatasIndex;
-    UINT g_VisbibleCounterBufferIndex;
-    UINT g_VisbibleIndexBufferIndex;
+    UINT g_AllIndirectCommandsIndex;
+    UINT g_CulledIndirectCommandsUAVIndex;
+
+    UINT g_CullCounterBufferUAVIndex;
+    UINT g_OccludedIndexBufferIndex;
+    UINT g_Pass2DispatchArgsUAVIndex;
 
     UINT g_HIZTexIndex;
     UINT g_HIZMipmapCount;
-    bool g_EnableHIZ;
-    Vector4 g_FrustumPlanes[6];
+    UINT g_EnableHIZ;
 }
 
-// world
+// World-space AABB matching GBufferPass::AABBInstanceData (32 bytes).
 struct AABBInstanceData
 {
     Vector3 Min;
     float pad0;
-
     Vector3 Max;
     float pad1;
 };
 
-bool FrustumAABBCull(float3 AABBCenter, float3 AABBExtents, Vector4 FrustumPlanes[6]);
-bool IsAABBOutsideFrustum(float3 AABBCenter, float3 AABBExtent, float4 FrustumPlanes[6]);
-bool IsInClipSpace(float4 clipSpacePosition);
-bool ProjectAABB(float3 AABBCenter,
-                 float3 AABBExtent,
-                 float4x4 viewProj,
-                 out float2 screenMin,
-                 out float2 screenMax,
-                 out float closestZ);
-uint4 GetHZBTexels(float2 minUV, float2 maxUV, float mipLevel);
-float GetFurthestDepth4x4(float2 minUV, float2 maxUV, float mipLevel);
-void CounterAdd(out int writeIndex)
+// Raw 64-byte copy matching GBufferPass::IndirectCommand (static_assert(sizeof == 64)).
+struct IndirectCommandRaw
 {
-    RWStructuredBuffer<int> counterBuffer = ResourceDescriptorHeap[g_VisbibleCounterBufferIndex];
-    InterlockedAdd(counterBuffer[0], 1, writeIndex);
-}
-void SaveVisibileIndexBuffer(int writeIndex, int saveValue)
+    uint4 Data0;
+    uint4 Data1;
+    uint4 Data2;
+    uint4 Data3;
+};
+
+// Gribb-Hartmann inward-facing frustum planes: dot(plane.xyz, P) + plane.w >= 0 is inside.
+bool IsAABBOutsideFrustum(float3 AABBCenter, float3 AABBExtent, float4 FrustumPlanes[6])
 {
-    RWStructuredBuffer<int> VisbibleIndexBuffer = ResourceDescriptorHeap[g_VisbibleIndexBufferIndex];
-    VisbibleIndexBuffer[writeIndex] = saveValue;
-}
-float LoadHIZ(float2 sampleUV, float mipmap)
-{
-    float HIZ = SampleTexture2D_LOD(g_HIZTexIndex, sampleUV, ClampPointSampler, mipmap);
-    return HIZ;
-}
-
-[numthreads(1, 1, 1)]
-void ClearCounterBuffer(uint3 GlobalID : SV_DispatchThreadID)
-{
-    RWStructuredBuffer<int> counterBuffer = ResourceDescriptorHeap[g_VisbibleCounterBufferIndex];
-    counterBuffer[0] = 0;
-}
-
-[numthreads(GROUP_SIZE, 1, 1)]
-void Gbuffer_Culling(uint3 GlobalID : SV_DispatchThreadID)
-{
-    UINT readIndex = GlobalID.x;
-    if (readIndex >= g_TotalObjectCount)
-    {
-        return;
-    }
-
-    StructuredBuffer<AABBInstanceData> AABBDatas = ResourceDescriptorHeap[g_AABBInstanceDatasIndex];
-    AABBInstanceData AABBData = AABBDatas[readIndex];
-
-    float3 AABBExtent = (AABBData.Max - AABBData.Min) * 0.5f;
-    float3 AABBCenter = (AABBData.Max + AABBData.Min) * 0.5f;
-    // bool isCull = FrustumAABBCull(AABBCenter, AABBExtent, g_FrustumPlanes);
-    // if (isCull)
-    // {
-    //     return;
-    // }
-
-    if (g_EnableHIZ)
-    {
-        float2 minUV, maxUV;
-
-        float cloestZ;
-
-        if (ProjectAABB(AABBCenter, AABBExtent, viewProjMatrix, minUV, maxUV, cloestZ))
-        {
-            float4 uvRect = float4(minUV, maxUV);
-            float2 viewSize = (maxUV - minUV) * g_HIZTexSize.xy;
-            float maxPixelSize = max(viewSize.x, viewSize.y);
-
-            float mipLevel = log2(maxPixelSize);
-            if (mipLevel > g_HIZMipmapCount - 0.5f)
-                return;
-            mipLevel = clamp(ceil(mipLevel) - 4.3f, 0.0f, (float)g_HIZMipmapCount - 1.0f);
-
-            float depthLT = SampleTexture2D_LOD(g_HIZTexIndex, uvRect.xy, ClampPointSampler, mipLevel);
-            float depthRT = SampleTexture2D_LOD(g_HIZTexIndex, uvRect.zw, ClampPointSampler, mipLevel);
-            float depthLB = SampleTexture2D_LOD(g_HIZTexIndex, uvRect.zy, ClampPointSampler, mipLevel);
-            float depthRB = SampleTexture2D_LOD(g_HIZTexIndex, uvRect.xw, ClampPointSampler, mipLevel);
-            float farZ = max(depthRB, max(depthLB, max(depthLT, depthRT)));
-
-            if (farZ + 1e-5f < cloestZ)
-            {
-                return;
-            }
-
-        }
-    }
-
-    int writeIndex = 0;
-    CounterAdd(writeIndex);
-    SaveVisibileIndexBuffer(writeIndex, readIndex);
-}
-
-bool IsOutSidePlane(float4 plane, float3 pos)
-{
-    if (dot(plane.xyz, pos) + plane.w > 0)
-        return true;
-    return false;
-}
-bool FrustumAABBCull(float3 AABBCenter, float3 AABBExtent, float4 FrustumPlanes[6])
-{
-    float3 corners[8];
-
-    float3 C = AABBCenter;
-    float3 E = AABBExtent;
-    corners[0] = C + float3(-E.x, -E.y, -E.z);
-    corners[1] = C + float3(E.x, -E.y, -E.z);
-    corners[2] = C + float3(E.x, -E.y, E.z);
-    corners[3] = C + float3(-E.x, -E.y, E.z);
-
-    corners[4] = C + float3(-E.x, E.y, -E.z);
-    corners[5] = C + float3(E.x, E.y, -E.z);
-    corners[6] = C + float3(E.x, E.y, E.z);
-    corners[7] = C + float3(-E.x, E.y, E.z);
-
     [unroll]
     for (int i = 0; i < 6; ++i)
     {
         float4 plane = FrustumPlanes[i];
-        float3 normal = plane.xyz;
-        int outCount = 0;
-        for (int j = 0; j < 8; ++j)
+        float signedDist = dot(plane.xyz, AABBCenter) + plane.w;
+        float maxExtent = dot(abs(plane.xyz), AABBExtent);
+        if (signedDist + maxExtent < 0.0f)
         {
-            float3 AABBPos = corners[j];
-            if (IsOutSidePlane(plane, AABBPos))
-            {
-                outCount ++;
-            }
-            if (outCount == 8)
-            {
-                return true;
-            }
-        }
-
-        // float projectionRadius = dot(AABBExtent, abs(normal));
-        // float distance = dot(AABBCenter, normal) + plane.w;
-        //
-        // if (distance > projectionRadius)
-        // {
-        //     return true;
-        // }
-    }
-    return false;
-}
-bool IsInClipSpace(float4 clipSpacePosition)
-{
-    return clipSpacePosition.x > -clipSpacePosition.w && clipSpacePosition.x < clipSpacePosition.w &&
-           clipSpacePosition.y > -clipSpacePosition.w && clipSpacePosition.y < clipSpacePosition.w &&
-           clipSpacePosition.z > 0 && clipSpacePosition.z < clipSpacePosition.w;
-}
-
-bool IsAABBOutsideFrustum(float3 AABBCenter, float3 AABBExtent, float4 FrustumPlanes[6])
-{
-    float3 minPos = AABBCenter - AABBExtent;
-    float3 maxPos = AABBCenter + AABBExtent;
-
-    float3 corners[8] = {
-        float3(minPos.x, minPos.y, minPos.z),
-        float3(minPos.x, minPos.y, maxPos.z),
-        float3(minPos.x, maxPos.y, minPos.z),
-        float3(minPos.x, maxPos.y, maxPos.z),
-        float3(maxPos.x, minPos.y, minPos.z),
-        float3(maxPos.x, minPos.y, maxPos.z),
-        float3(maxPos.x, maxPos.y, minPos.z),
-        float3(maxPos.x, maxPos.y, maxPos.z)
-    };
-
-    [unroll]
-    for (int i = 0; i < 6; ++i)
-    {
-        float3 n = FrustumPlanes[i].xyz;
-        float d = FrustumPlanes[i].w;
-
-        bool allOutside = true;
-        [unroll]
-        for (int j = 0; j < 8; ++j)
-        {
-            float dist = dot(n, corners[j]) + d;
-            if (dist <= 0.0f)
-            {
-                allOutside = false;
-                break;
-            }
-        }
-        if (allOutside)
             return true;
+        }
     }
     return false;
 }
 
-bool ProjectAABB(float3 AABBCenter,
-                 float3 AABBExtent,
-                 float4x4 viewProj,
-                 out float2 screenMin,
-                 out float2 screenMax,
-                 out float closestZ)
+// Projects an AABB into DX12 screen UV [0, 1] and Standard-Z [0, 1] (near=0, far=1).
+// Returns false whenever the AABB should conservatively skip Hi-Z occlusion (treat as visible):
+//   - any corner behind or on the camera plane (w <= 0)
+//   - nearest corner in front of the near plane (closestZ <= 0)
+//   - projected rect entirely outside [0, 1] (e.g. offscreen in previous frame)
+bool ProjectAABBForHIZ(float3 AABBCenter,
+                       float3 AABBExtent,
+                       float4x4 viewProj,
+                       out float2 minUV,
+                       out float2 maxUV,
+                       out float closestZ)
 {
-    float3 offsets[8] = {
-        float3(1, 1, 1), float3(-1, 1, 1), float3(1, -1, 1), float3(-1, -1, 1),
-        float3(1, 1, -1), float3(-1, 1, -1), float3(1, -1, -1), float3(-1, -1, -1)
+    static const float3 kOffsets[8] = {
+        float3(-1.0f, -1.0f, -1.0f), float3( 1.0f, -1.0f, -1.0f),
+        float3(-1.0f,  1.0f, -1.0f), float3( 1.0f,  1.0f, -1.0f),
+        float3(-1.0f, -1.0f,  1.0f), float3( 1.0f, -1.0f,  1.0f),
+        float3(-1.0f,  1.0f,  1.0f), float3( 1.0f,  1.0f,  1.0f)
     };
 
-    screenMin = 1.0f;
-    screenMax = 0.0f;
+    minUV = float2(1.0e9f, 1.0e9f);
+    maxUV = float2(-1.0e9f, -1.0e9f);
     closestZ = 1.0f;
-    UINT inSideCount = 0;
+
     [unroll]
     for (int i = 0; i < 8; ++i)
     {
-        float3 positionWS = AABBCenter + offsets[i] * AABBExtent;
-        float4 clipPos = mul(float4(positionWS, 1.0f), viewProj);
-        if (clipPos.w > 0.001f)
+        float3 cornerWS = AABBCenter + kOffsets[i] * AABBExtent;
+        float4 clipPos = mul(float4(cornerWS, 1.0f), viewProj);
+        if (clipPos.w <= 1.0e-4f)
         {
-            clipPos.xyz /= clipPos.w;
-            float2 uv = clipPos.xy * float2(0.5f, -0.5f) + 0.5f;
-            screenMin = min(screenMin, uv);
-            screenMax = max(screenMax, uv);
-
-            closestZ = min(closestZ, clipPos.z);
-            inSideCount ++;
+            return false;
         }
+
+        float3 ndc = clipPos.xyz / clipPos.w;
+        float2 uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+        minUV = min(minUV, uv);
+        maxUV = max(maxUV, uv);
+        closestZ = min(closestZ, ndc.z);
     }
 
-    if (inSideCount < 8)
+    if (closestZ <= 0.0f)
     {
         return false;
     }
 
+    if (maxUV.x <= 0.0f || minUV.x >= 1.0f || maxUV.y <= 0.0f || minUV.y >= 1.0f)
+    {
+        return false;
+    }
+
+    minUV = saturate(minUV);
+    maxUV = saturate(maxUV);
     return true;
 }
 
-uint4 GetHZBTexels(float2 minUV, float2 maxUV, float mipLevel)
+// Conservative Standard-Z Hi-Z test (near=0, far=1):
+// Returns true ONLY if every Hi-Z texel covering the projected AABB is strictly closer than closestZ.
+bool IsOccludedByHIZ(float3 AABBCenter, float3 AABBExtent, float4x4 testViewProj)
 {
-    float2 mipSize = floor(g_HIZTexSize.xy / exp2(mipLevel));
+    float2 minUV, maxUV;
+    float closestZ;
+    if (!ProjectAABBForHIZ(AABBCenter, AABBExtent, testViewProj, minUV, maxUV, closestZ))
+    {
+        return false;
+    }
 
-    uint4 texels;
-    texels.xy = uint2(max(0.0f, floor(minUV * mipSize)));
-    texels.zw = uint2(min(mipSize - 1.0f, floor(maxUV * mipSize)));
-    return texels;
+    float2 rectTexels = (maxUV - minUV) * g_HIZTexSize.xy;
+    float maxDim = max(rectTexels.x, rectTexels.y);
+    int maxMip = max((int)g_HIZMipmapCount - 1, 0);
+    int mipLevel = (maxDim > 1.0f) ? (int)ceil(log2(maxDim)) : 0;
+    mipLevel = clamp(mipLevel, 0, maxMip);
+
+    Texture2D<float> HIZTex = ResourceDescriptorHeap[g_HIZTexIndex];
+    uint mipW = 1u, mipH = 1u, mipLevels = 1u;
+    HIZTex.GetDimensions(mipLevel, mipW, mipH, mipLevels);
+
+    int2 maxTexel = max(int2(mipW, mipH) - int2(1, 1), int2(0, 0));
+    int2 tMin = clamp(int2(floor(minUV * float2(mipW, mipH))), int2(0, 0), maxTexel);
+    int2 tMax = clamp(int2(floor(maxUV * float2(mipW, mipH))), tMin, maxTexel);
+
+    // Guarantee the covered footprint fits inside a 2x2 texel block (no missed interior texels).
+    if ((tMax.x - tMin.x > 1 || tMax.y - tMin.y > 1) && mipLevel < maxMip)
+    {
+        mipLevel += 1;
+        HIZTex.GetDimensions(mipLevel, mipW, mipH, mipLevels);
+        maxTexel = max(int2(mipW, mipH) - int2(1, 1), int2(0, 0));
+        tMin = clamp(int2(floor(minUV * float2(mipW, mipH))), int2(0, 0), maxTexel);
+        tMax = clamp(int2(floor(maxUV * float2(mipW, mipH))), tMin, maxTexel);
+    }
+
+    float d00 = HIZTex.Load(int3(tMin.x, tMin.y, mipLevel));
+    float d10 = HIZTex.Load(int3(tMax.x, tMin.y, mipLevel));
+    float d01 = HIZTex.Load(int3(tMin.x, tMax.y, mipLevel));
+    float d11 = HIZTex.Load(int3(tMax.x, tMax.y, mipLevel));
+    float farthestOccluderZ = max(max(d00, d10), max(d01, d11));
+
+    return closestZ > (farthestOccluderZ + 1.0e-5f);
 }
-float GetFurthestDepth4x4(float2 minUV, float2 maxUV, float mipLevel)
+
+// CounterBuffer layout:
+//   [0] = Pass 1 visible draw count
+//   [1] = Pass 1 Hi-Z occluded candidate count (input size for Pass 2)
+//   [2] = Pass 2 newly-visible (disoccluded) draw count
+//   [3] = Unused / reserved
+[numthreads(1, 1, 1)]
+void ClearCounterBuffer(uint3 GlobalID : SV_DispatchThreadID)
 {
-    uint4 texels = GetHZBTexels(minUV, maxUV, mipLevel);
+    RWStructuredBuffer<UINT> CounterBuffer = ResourceDescriptorHeap[g_CullCounterBufferUAVIndex];
+    CounterBuffer[0] = 0u;
+    CounterBuffer[1] = 0u;
+    CounterBuffer[2] = 0u;
+    CounterBuffer[3] = 0u;
+}
 
-    float2 texelSize = exp2(mipLevel) * g_HIZTexSize.zw;
+// Pass 1: Test all objects against current frustum + previous-frame Hi-Z (using preViewProjMatrix).
+//   - Visible  -> compact directly into CulledIndirectCommands[0..Counter[0]-1]
+//   - Occluded -> record object index into OccludedIndexBuffer[0..Counter[1]-1] for Pass 2 re-test
+[numthreads(CULL_GROUP_SIZE, 1, 1)]
+void GBuffer_Culling_Pass1(uint3 GlobalID : SV_DispatchThreadID)
+{
+    const UINT objIndex = GlobalID.x;
+    bool bVisible = false;
+    bool bOccluded = false;
 
-    float2 baseUV = (float2(texels.xy) + 1.0f) * texelSize;
-
-    float4 d00 = GatherRedTexture2D(g_HIZTexIndex, baseUV, ClampPointSampler, mipLevel);
-    float4 d10 = GatherRedTexture2D(g_HIZTexIndex, baseUV + float2(2.0f * texelSize.x, 0), ClampPointSampler, mipLevel);
-    float4 d01 = GatherRedTexture2D(g_HIZTexIndex, baseUV + float2(0, 2.0f * texelSize.y), ClampPointSampler, mipLevel);
-    float4 d11 = GatherRedTexture2D(g_HIZTexIndex, baseUV + 2.0f * texelSize, ClampPointSampler, mipLevel);
-
-    if (texels.x == texels.z)
+    if (objIndex < g_TotalObjectCount)
     {
-        d00.yz = 0.0f;
-        d10 = 0.0f;
-        d01.yz = 0.0f;
-        d11 = 0.0f;
+        StructuredBuffer<AABBInstanceData> AABBDatas = ResourceDescriptorHeap[g_AABBInstanceDatasIndex];
+        AABBInstanceData AABBData = AABBDatas[objIndex];
+        float3 AABBCenter = (AABBData.Max + AABBData.Min) * 0.5f;
+        float3 AABBExtent = max((AABBData.Max - AABBData.Min) * 0.5f, 0.0f);
+
+        if (!IsAABBOutsideFrustum(AABBCenter, AABBExtent, g_FrustumPlanes))
+        {
+            if (g_EnableHIZ != 0u && IsOccludedByHIZ(AABBCenter, AABBExtent, preViewProjMatrix))
+            {
+                bOccluded = true;
+            }
+            else
+            {
+                bVisible = true;
+            }
+        }
     }
-    if (texels.y == texels.w)
+
+    // Wave-aggregated atomic append for Pass 1 visible commands.
+    UINT waveVisibleCount = WaveActiveCountBits(bVisible);
+    UINT laneVisibleOffset = WavePrefixCountBits(bVisible);
+    UINT baseVisibleIndex = 0u;
+    if (WaveIsFirstLane() && waveVisibleCount > 0u)
     {
-        d00.xy = 0.0f;
-        d01 = 0.0f;
-        d10.xy = 0.0f;
-        d11 = 0.0f;
+        RWStructuredBuffer<UINT> CounterBuffer = ResourceDescriptorHeap[g_CullCounterBufferUAVIndex];
+        InterlockedAdd(CounterBuffer[0], waveVisibleCount, baseVisibleIndex);
+    }
+    baseVisibleIndex = WaveReadLaneFirst(baseVisibleIndex);
+    if (bVisible)
+    {
+        StructuredBuffer<IndirectCommandRaw> AllCommands = ResourceDescriptorHeap[g_AllIndirectCommandsIndex];
+        RWStructuredBuffer<IndirectCommandRaw> CulledCommands = ResourceDescriptorHeap[g_CulledIndirectCommandsUAVIndex];
+        CulledCommands[baseVisibleIndex + laneVisibleOffset] = AllCommands[objIndex];
     }
 
-    float4 max4;
-    max4.x = max(max(d00.x, d00.y), max(d00.z, d00.w));
-    max4.y = max(max(d10.x, d10.y), max(d10.z, d10.w));
-    max4.z = max(max(d01.x, d01.y), max(d01.z, d01.w));
-    max4.w = max(max(d11.x, d11.y), max(d11.z, d11.w));
+    // Wave-aggregated atomic append for occluded candidates to re-test in Pass 2.
+    UINT waveOccludedCount = WaveActiveCountBits(bOccluded);
+    UINT laneOccludedOffset = WavePrefixCountBits(bOccluded);
+    UINT baseOccludedIndex = 0u;
+    if (WaveIsFirstLane() && waveOccludedCount > 0u)
+    {
+        RWStructuredBuffer<UINT> CounterBuffer = ResourceDescriptorHeap[g_CullCounterBufferUAVIndex];
+        InterlockedAdd(CounterBuffer[1], waveOccludedCount, baseOccludedIndex);
+    }
+    baseOccludedIndex = WaveReadLaneFirst(baseOccludedIndex);
+    if (bOccluded)
+    {
+        RWStructuredBuffer<UINT> OccludedIndices = ResourceDescriptorHeap[g_OccludedIndexBufferIndex];
+        OccludedIndices[baseOccludedIndex + laneOccludedOffset] = objIndex;
+    }
+}
 
-    return max(max(max4.x, max4.y), max(max4.z, max4.w));
+// Compute exact indirect dispatch dimensions for Pass 2 from CounterBuffer[1] (occluded count).
+[numthreads(1, 1, 1)]
+void PreparePass2DispatchArgs(uint3 GlobalID : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<UINT> CounterBuffer = ResourceDescriptorHeap[g_CullCounterBufferUAVIndex];
+    RWStructuredBuffer<UINT> DispatchArgs = ResourceDescriptorHeap[g_Pass2DispatchArgsUAVIndex];
+
+    UINT occludedCount = CounterBuffer[1];
+    DispatchArgs[0] = (occludedCount + (CULL_GROUP_SIZE - 1u)) / CULL_GROUP_SIZE;
+    DispatchArgs[1] = 1u;
+    DispatchArgs[2] = 1u;
+}
+
+// Pass 2: Re-test ONLY Pass-1 occluded candidates against fresh current-frame Hi-Z (using viewProjMatrix).
+// Newly disoccluded objects are compacted into CulledIndirectCommands[0..Counter[2]-1] and drawn without clear.
+[numthreads(CULL_GROUP_SIZE, 1, 1)]
+void GBuffer_Culling_Pass2(uint3 GlobalID : SV_DispatchThreadID)
+{
+    RWStructuredBuffer<UINT> CounterBuffer = ResourceDescriptorHeap[g_CullCounterBufferUAVIndex];
+    UINT occludedCount = CounterBuffer[1];
+    UINT listIndex = GlobalID.x;
+
+    UINT objIndex = 0u;
+    bool bVisible = false;
+
+    if (listIndex < occludedCount)
+    {
+        StructuredBuffer<UINT> OccludedIndices = ResourceDescriptorHeap[g_OccludedIndexBufferIndex];
+        objIndex = OccludedIndices[listIndex];
+
+        if (objIndex < g_TotalObjectCount)
+        {
+            StructuredBuffer<AABBInstanceData> AABBDatas = ResourceDescriptorHeap[g_AABBInstanceDatasIndex];
+            AABBInstanceData AABBData = AABBDatas[objIndex];
+            float3 AABBCenter = (AABBData.Max + AABBData.Min) * 0.5f;
+            float3 AABBExtent = max((AABBData.Max - AABBData.Min) * 0.5f, 0.0f);
+
+            bVisible = !IsOccludedByHIZ(AABBCenter, AABBExtent, viewProjMatrix);
+        }
+    }
+
+    UINT waveVisibleCount = WaveActiveCountBits(bVisible);
+    UINT laneVisibleOffset = WavePrefixCountBits(bVisible);
+    UINT baseVisibleIndex = 0u;
+    if (WaveIsFirstLane() && waveVisibleCount > 0u)
+    {
+        InterlockedAdd(CounterBuffer[2], waveVisibleCount, baseVisibleIndex);
+    }
+    baseVisibleIndex = WaveReadLaneFirst(baseVisibleIndex);
+    if (bVisible)
+    {
+        StructuredBuffer<IndirectCommandRaw> AllCommands = ResourceDescriptorHeap[g_AllIndirectCommandsIndex];
+        RWStructuredBuffer<IndirectCommandRaw> CulledCommands = ResourceDescriptorHeap[g_CulledIndirectCommandsUAVIndex];
+        CulledCommands[baseVisibleIndex + laneVisibleOffset] = AllCommands[objIndex];
+    }
 }

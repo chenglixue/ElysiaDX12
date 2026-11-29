@@ -264,13 +264,16 @@ namespace ElysiaRenderer
             }
             else if (target == SSSRDebugTarget::Intersection)
             {
-                RenderTexture* pIntersection = RenderTargetManager::GetInstance().GetRenderTexture(
-                    RenderResource::GetInstance().GetPropertyName(SSSRPass::RenderTextureIDs::IntersectionOutputRTID));
+                RenderTexture* pIntersection = SSSRPass::GetLatestOutputRadianceRT();
+                if (pIntersection == nullptr)
+                {
+                    pIntersection = RenderTargetManager::GetInstance().GetRenderTexture(
+                        RenderResource::GetInstance().GetPropertyName(SSSRPass::RenderTextureIDs::IntersectionOutputRTID));
+                }
                 if (pIntersection == nullptr)
                     break;
 
                 // Shader-only path (not a persisted DebugMode). Matches DEBUG_SSSR_INTERSECTION in Debug.hlsl.
-                // Multiplies radiance by confidence so IBL fallbacks (alpha 0) stay black.
                 m_pMaterial->SetUINT(ShaderIDs::g_DebugMode,
                                      26u,
                                      passID);

@@ -482,11 +482,10 @@ PSOutput PS(PSInput i)
     }
     case DEBUG_SSSR_INTERSECTION:
     {
-        // Alpha is hit confidence. Classify stores IBL fallbacks at alpha 0;
-        // only actual SSR hits should appear in this view. Misses stay black.
+        // RGB holds the latest SSSR radiance (raw intersection or denoised output);
+        // alpha stores ray length (from Intersect) or 1.0 (from ResolveTemporal).
         float4 reflection = SampleTexture2D(g_TargetTexIndex, i.uv, ClampPointSampler);
-        float confidence = saturate(reflection.a);
-        float3 color = max(reflection.rgb, 0.0f) * confidence;
+        float3 color = max(reflection.rgb, 0.0f);
         o.target0 = float4(color, 1);
         break;
     }

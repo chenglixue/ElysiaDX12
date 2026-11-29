@@ -1529,6 +1529,17 @@ namespace ElysiaEngine
                     sssr.samplesPerQuad = ClampSSSRSamplesPerQuad(samplesPerQuad);
                 ImGui::TextDisabled("1 / 2 / 4 rays per 2x2. 3 snaps to 2.");
 
+                ImGui::Separator();
+                ImGui::Checkbox("Enable Denoise", &sssr.enableDenoise);
+                ImGui::Checkbox("Variance Guided Tracing", &sssr.enableVarianceGuidedTracing);
+                if (ImGui::SliderFloat("Temporal Stability", &sssr.temporalStabilityFactor, 0.0f, 1.0f))
+                    sssr.temporalStabilityFactor = ClampSSSRTemporalStability(sssr.temporalStabilityFactor);
+                if (ImGui::SliderFloat("Variance Threshold", &sssr.temporalVarianceThreshold, 0.0f, 0.05f, "%.5f"))
+                    sssr.temporalVarianceThreshold = ClampSSSRVarianceThreshold(sssr.temporalVarianceThreshold);
+                int maxAccumulatedSamples = static_cast<int>(sssr.maxAccumulatedSamples);
+                if (ImGui::SliderInt("Max Accumulated Samples", &maxAccumulatedSamples, 1, 64))
+                    sssr.maxAccumulatedSamples = ClampSSSRMaxAccumulatedSamples(maxAccumulatedSamples);
+
                 // Legacy SSSRHIZ / SSSRTileClassify → SSSR + debugTarget.
                 ElysiaRenderer::NormalizeSSSRDebugMode(pUserData.debugMode, sssr);
 
