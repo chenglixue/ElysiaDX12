@@ -66,4 +66,4 @@ Befor：
 ![Snipaste_2026-11-01_21-26-31](https://bee-reg-ab.imagency.cn/mr/202611/01/6ae744da4fefd.png)
 
 Duration：
-![Snipaste_2026-11-01_21-26-31](https://bee-reg-ab.imagency.cn/mr/202611/01/6ae744da4fefd.png)
+[![214955](https://bee-reg-ab.imagency.cn/mr/202611/01/6ae7453857c13.png)](https://bee-reg-ab.imagency.cn/mr/202611/01/6ae7453857c13.png)
