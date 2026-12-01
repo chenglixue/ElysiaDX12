@@ -298,12 +298,12 @@ namespace ElysiaRenderer
 
     void ShadowPass::UploadMeshData(const std::vector<RenderItem>& renderItems)
     {
-        const auto renderItemCount = renderItems.size();
-        UINT bufferSize = Max_RenderItem_Count * sizeof(MeshData);
+        const size_t renderItemCount = std::min(renderItems.size(), static_cast<size_t>(Max_RenderItem_Count));
+        const UINT bufferSize = static_cast<UINT>(Max_RenderItem_Count * sizeof(MeshData));
 
         m_meshDatas.clear();
 
-        for (UINT64 i = 0; i < renderItemCount; i ++)
+        for (size_t i = 0; i < renderItemCount; i ++)
         {
             const auto& materialData = renderItems[i].GetMaterial();
             const auto& textureIndices = renderItems[i].textureIndices;
@@ -312,7 +312,7 @@ namespace ElysiaRenderer
                 .world_M = renderItems[i].worldMatrix,
 
                 .opacity = materialData.opacity,
-                .cutoff = 0.5,
+                .cutoff = materialData.alphaCutoff,
                 .baseColorTexIndex = textureIndices.Albedo,
                 .vertexOffset = renderItems[i].baseVertex,
 
@@ -332,12 +332,13 @@ namespace ElysiaRenderer
                 .viewFlags = GPUResourceFlags::SRV,
                 .accessFlags = BufferAccessFlags::HostWritable,
                 .isRawAccess = false,
-                .InitData = m_meshDatas.data()
             });
         }
-        else
+        if (m_pMeshDataBuffer && !m_meshDatas.empty())
         {
-            memcpy(m_pMeshDataBuffer->GetMappedBuffer(), m_meshDatas.data(), bufferSize);
+            memcpy(m_pMeshDataBuffer->GetMappedBuffer(),
+                   m_meshDatas.data(),
+                   m_meshDatas.size() * sizeof(MeshData));
         }
     }
 }
