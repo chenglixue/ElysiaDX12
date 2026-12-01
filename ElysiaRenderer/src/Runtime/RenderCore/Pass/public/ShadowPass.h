@@ -51,7 +51,7 @@ namespace ElysiaRenderer
         virtual void OnShadowResolutionChanged() override;
 
     private:
-        static constexpr auto Max_RenderItem_Count = 1024;
+        static constexpr auto Max_RenderItem_Count = 8192;
 
         struct alignas(16) MeshData
         {
