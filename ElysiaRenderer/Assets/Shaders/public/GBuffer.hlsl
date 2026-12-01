@@ -83,7 +83,8 @@ struct MeshData
     Vector3 subsurfaceColor;
 
     float backLit;
-    Vector3 padding;
+    UINT useSpecGlossTex;
+    Vector2 padding;
 };
 
 struct VSInput
@@ -207,17 +208,54 @@ FEncodeGBufferData GetEncodeGBufferData(FInputParams inputParams, float3 toLight
                                            WarpLinearSampler,
                                            g_MipBias);
 
-    float metallic = SampleTexture2D_Bias(currMeshData.metallicTexIndex,
-                                          inputParams.objectUV,
-                                          WarpLinearSampler,
-                                          g_MipBias).r;
-    metallic = saturate(metallic * currMeshData.metallicIntensity);
+    float metallic = 0.0f;
+    float roughness = 1.0f;
+    float specular = currMeshData.specular;
 
-    float roughness = SampleTexture2D_Bias(currMeshData.roughnessTexIndex,
-                                           inputParams.objectUV,
-                                           WarpLinearSampler,
-                                           g_MipBias).g;
-    roughness = saturate(max(0.02f, roughness * currMeshData.roughnessIntensity));
+    if (currMeshData.useSpecGlossTex != 0u)
+    {
+        // Convert KHR_materials_pbrSpecularGlossiness (RGB=linear F0, A=linear glossiness) to Metal-Rough.
+        float4 sg = SampleTexture2D_Bias(currMeshData.specularTexIndex,
+                                         inputParams.objectUV,
+                                         WarpLinearSampler,
+                                         g_MipBias);
+        float3 specColor = saturate(sg.rgb * currMeshData.specular);
+        float glossiness = saturate(sg.a * currMeshData.roughnessIntensity);
+        roughness = saturate(max(0.04f, 1.0f - glossiness));
+
+        const float kDielectricSpec = 0.04f;
+        float maxSpec = max(specColor.r, max(specColor.g, specColor.b));
+        float oneMinusSpec = 1.0f - maxSpec;
+        float perceivedDiff = sqrt(dot(baseColor.rgb * baseColor.rgb, float3(0.299f, 0.587f, 0.114f)));
+        float perceivedSpec = sqrt(dot(specColor * specColor, float3(0.299f, 0.587f, 0.114f)));
+        if (perceivedSpec >= kDielectricSpec)
+        {
+            float a = kDielectricSpec;
+            float b = perceivedDiff * oneMinusSpec / (1.0f - a) + perceivedSpec - 2.0f * a;
+            float c = a - perceivedSpec;
+            float D = max(b * b - 4.0f * a * c, 0.0f);
+            metallic = saturate((-b + sqrt(D)) / (2.0f * a));
+        }
+
+        float3 baseFromDiff = baseColor.rgb * (oneMinusSpec / (1.0f - kDielectricSpec)) / max(1.0f - metallic, 1e-4f);
+        float3 baseFromSpec = (specColor - kDielectricSpec * (1.0f - metallic)) / max(metallic, 1e-4f);
+        baseColor.rgb = saturate(lerp(baseFromDiff, baseFromSpec, metallic * metallic));
+        specular = 0.5f;
+    }
+    else
+    {
+        metallic = SampleTexture2D_Bias(currMeshData.metallicTexIndex,
+                                        inputParams.objectUV,
+                                        WarpLinearSampler,
+                                        g_MipBias).r;
+        metallic = saturate(metallic * currMeshData.metallicIntensity);
+
+        roughness = SampleTexture2D_Bias(currMeshData.roughnessTexIndex,
+                                         inputParams.objectUV,
+                                         WarpLinearSampler,
+                                         g_MipBias).g;
+        roughness = saturate(max(0.02f, roughness * currMeshData.roughnessIntensity));
+    }
 
     o.BaseColor = baseColor.rgb;
     o.ShadingModelID = FLT_MAX;
@@ -227,7 +265,7 @@ FEncodeGBufferData GetEncodeGBufferData(FInputParams inputParams, float3 toLight
     o.AO = 1;
     o.Metallic = metallic;
     o.Roughness = roughness;
-    o.Specular = currMeshData.specular;
+    o.Specular = specular;
 
     o.WorldNormal = GetNormal(normalTS.rgb, TBN, currMeshData.normalIntensity);
     o.WorldTangent = TBN._m00_m01_m02;

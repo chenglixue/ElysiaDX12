@@ -575,7 +575,11 @@ namespace ElysiaRenderer
                 .specular = materialData.specularFactor,
                 .shadingModelID = shadingModel,
                 .subsurfaceColor = materialData.subsurfaceColor,
-                .backLit = materialData.backLit
+                .backLit = materialData.backLit,
+                .useSpecGlossTex = materialData.textureNames[static_cast<size_t>(MaterialTextureType::Specular)].empty()
+                                       ? 0u
+                                       : 1u,
+                .padding = Vector2::Zero
             });
 
             IndirectCommand indirectCommand{};
