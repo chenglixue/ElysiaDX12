@@ -58,7 +58,7 @@ namespace ElysiaRenderer
         DECLARE_SHADER_PASSES(GBUFFER_PASS_LIST, GBUFFER_PASS_COUNT);
 #undef GBUFFER_PASS_LIST
 
-        static constexpr UINT Max_RenderItem_Count = 4096;
+        static constexpr UINT Max_RenderItem_Count = 8192;
         static constexpr UINT Cull_Group_Size = 64;
         static constexpr UINT Counter_Readback_Slots = 3;
 
@@ -134,7 +134,8 @@ namespace ElysiaRenderer
             Vector3 subsurfaceColor;
 
             float backLit;
-            Vector3 padding;
+            UINT useSpecGlossTex;
+            Vector2 padding;
         };
 
         struct alignas(16) IndirectCommand

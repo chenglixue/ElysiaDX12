@@ -15,9 +15,12 @@
 #include "Runtime/Core/public/DX12BufferResource.h"
 
 #define TINYGLTF_IMPLEMENTATION
+#define TINYGLTF_NO_EXTERNAL_IMAGE
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "Programs/public/Log.h"
 #include "src/ThirdParty/GLTF/tiny_gltf.h"
+#include <algorithm>
+#include <cmath>
 
 namespace ElysiaModel
 {
@@ -344,7 +347,8 @@ namespace ElysiaModel
                     (float)node.matrix[14],
                     (float)node.matrix[15]
                     );
-                localTransform = localTransform.Transpose();
+                // glTF stores column-major matrices for column vectors (p' = M * p),
+                // whose memory layout is already row-vector DirectXMath layout (p' = p * M^T).
             }
             else if (!node.scale.empty() || !node.rotation.empty() || !node.translation.empty())
             {
@@ -1031,6 +1035,32 @@ namespace ElysiaModel
                                   std::wstring fileDirectory,
                                   GrowableList<MaterialTexture*>& materialTextures)
     {
+        (void)fileDirectory;
+        WCHAR assetsPath[512];
+        GetAssetsPath(assetsPath, _countof(assetsPath));
+
+        auto getDefaultTexturePath = [&](MaterialTextureType type) -> std::wstring
+        {
+            std::wstring defaultPath = assetsPath;
+            switch (type)
+            {
+            case MaterialTextureType::Albedo:
+            case MaterialTextureType::Emissive:
+            case MaterialTextureType::Roughness:
+            case MaterialTextureType::Metallic:
+            case MaterialTextureType::Occlusion:
+                defaultPath += ElysiaRenderer::DefaultWhiteTexturePath;
+                break;
+            case MaterialTextureType::Normal:
+                defaultPath += ElysiaRenderer::DefaultNormalTexturePath;
+                break;
+            default:
+                defaultPath += ElysiaRenderer::DefaultBlackTexturePath;
+                break;
+            }
+            return defaultPath;
+        };
+
         const UINT64 numMaterials = materials.size();
 
         for (UINT64 matIdx = 0; matIdx < numMaterials; matIdx ++)
@@ -1040,46 +1070,37 @@ namespace ElysiaModel
             for (UINT64 texType = 0; texType < static_cast<UINT64>(MaterialTextureType::Count);
                  texType ++)
             {
+                const auto eTexType = static_cast<MaterialTextureType>(texType);
                 material.textures[texType] = ElysiaRenderer::TextureManager::Handle::Invalid();
 
-                std::wstring textureFileName = material.textureNames[texType];
-                std::filesystem::path p(textureFileName);
-                p.replace_extension(L".dds"); // 自动替换原有的 .png 或 .jpg
-                // 转回 wstring
-                std::wstring ddsFileName = p.wstring();
-                textureFileName = ddsFileName;
-
                 std::wstring fullPath;
-                WCHAR assetsPath[512];
-                GetAssetsPath(assetsPath, _countof(assetsPath));
-
                 if (material.textureNames[texType].empty())
                 {
-                    fullPath = assetsPath;
-                    switch (static_cast<MaterialTextureType>(texType))
-                    {
-                    case MaterialTextureType::Albedo:
-                    case MaterialTextureType::Emissive:
-                    case MaterialTextureType::Roughness:
-                    case MaterialTextureType::Metallic:
-                    case MaterialTextureType::Occlusion:
-                        fullPath += ElysiaRenderer::DefaultWhiteTexturePath;
-                        break;
-                    case MaterialTextureType::Normal:
-                        fullPath += ElysiaRenderer::DefaultNormalTexturePath;
-                        break;
-                    default:
-                        fullPath += ElysiaRenderer::DefaultBlackTexturePath;
-                        break;
-                    }
+                    fullPath = getDefaultTexturePath(eTexType);
                 }
                 else
                 {
-                    // glTF 的路径解析逻辑：目录 + 文件名
-                    fullPath = textureFileName;
+                    std::filesystem::path origPath(material.textureNames[texType]);
+                    std::filesystem::path ddsPath = origPath;
+                    ddsPath.replace_extension(L".dds");
+
+                    if (std::filesystem::exists(ddsPath))
+                    {
+                        fullPath = ddsPath.wstring();
+                    }
+                    else if (std::filesystem::exists(origPath))
+                    {
+                        fullPath = origPath.wstring();
+                    }
+                    else
+                    {
+                        ElysiaHelper::Log::Warn("GLTFLoader: Texture not found \"%s\", using default fallback.",
+                                                WstringToString(origPath.wstring()).c_str());
+                        fullPath = getDefaultTexturePath(eTexType);
+                    }
                 }
 
-                // 2. 资源去重检查 (防止 Metallic 和 Roughness 重复加载同一张 ORM 图)
+                // 2. Deduplicate already loaded textures (e.g. shared ORM / default textures).
                 bool alreadyLoaded = false;
                 const UINT64 numLoaded = materialTextures.Count();
                 for (UINT64 i = 0; i < numLoaded; i ++)
@@ -1093,20 +1114,28 @@ namespace ElysiaModel
                     }
                 }
 
-                // 3. 执行动态加载
+                // 3. Load texture with safe fallback so material.textures[texType] is never invalid.
                 if (!alreadyLoaded)
                 {
-                    auto newMatTexture = new MaterialTexture();
-                    newMatTexture->name = fullPath;
-
-                    // glTF 规范：只有 BaseColor (Albedo) 和 Emissive 通常使用 sRGB
-                    // Normal, Metallic, Roughness, Occlusion 必须作为线性数据处理
                     bool useSRGB = (texType == static_cast<UINT64>(MaterialTextureType::Albedo) ||
                                     texType == static_cast<UINT64>(MaterialTextureType::Emissive));
 
-                    newMatTexture->texture = ElysiaRenderer::TextureManager::GetInstance().LoadDynamicTexture(
+                    auto loadedHandle = ElysiaRenderer::TextureManager::GetInstance().LoadDynamicTexture(
                         fullPath,
                         useSRGB);
+                    if (!loadedHandle.IsValid())
+                    {
+                        ElysiaHelper::Log::Warn("GLTFLoader: Failed to load texture \"%s\", falling back to default.",
+                                                WstringToString(fullPath).c_str());
+                        fullPath = getDefaultTexturePath(eTexType);
+                        loadedHandle = ElysiaRenderer::TextureManager::GetInstance().LoadDynamicTexture(
+                            fullPath,
+                            useSRGB);
+                    }
+
+                    auto newMatTexture = new MaterialTexture();
+                    newMatTexture->name = fullPath;
+                    newMatTexture->texture = loadedHandle;
 
                     UINT64 idx = materialTextures.Add(newMatTexture);
                     material.textures[texType] = newMatTexture->texture;
@@ -1192,21 +1221,18 @@ namespace ElysiaModel
         const auto& node = gltfModel.nodes[nodeIdx];
 
         Matrix localTransform = getLocalNodeTransform(gltfModel, nodeIdx);
-        Matrix globalTransform = parentTransform * localTransform;
-        // 法线变换矩阵 (逆转置)，防止非均匀缩放导致法线错误
-        Matrix normalTransform = globalTransform;
-        normalTransform.Invert();
-        normalTransform.Transpose();
+        // SimpleMath uses row-vector multiplication (v' = v * M), so local applies before parent.
+        Matrix globalTransform = localTransform * parentTransform;
+        // Normal transform = inverse-transpose of globalTransform (SimpleMath returns by value).
+        Matrix normalTransform = globalTransform.Invert().Transpose();
 
         if (node.mesh >= 0)
         {
             const auto& gltfMesh = gltfModel.meshes[node.mesh];
-            ElysiaHelper::Log::Info("GLTFLoader: Importing Mesh \"%s\".", gltfMesh.name.c_str());
 
             int primIndex = 0;
             for (const auto& primitive : gltfMesh.primitives)
             {
-                ElysiaHelper::Log::Info("GLTFLoader: Importing Primitive #%i", primIndex);
                 if (primitive.mode != TINYGLTF_MODE_TRIANGLES)
                 {
                     ElysiaHelper::Log::Warn("GLTFLoader: glTF primitive has unsupported primitive mode (%i)! Skipping.",
@@ -1259,11 +1285,7 @@ namespace ElysiaModel
                 }
 
                 attributeIt = primitive.attributes.find("COLOR_0");
-                if (attributeIt == primitive.attributes.end())
-                {
-                    ElysiaHelper::Log::Warn("GLTFLoader: glTF primitive does not have color attribute! Skipping.");
-                }
-                else
+                if (attributeIt != primitive.attributes.end())
                 {
                     colorsAccessor = attributeIt->second;
                 }
@@ -1512,28 +1534,41 @@ namespace ElysiaModel
                 elysiaMat.albedoFactor = Vector3((float)pbr.baseColorFactor[0],
                                                  (float)pbr.baseColorFactor[1],
                                                  (float)pbr.baseColorFactor[2]);
-                elysiaMat.normalFactor = gMat.normalTexture.scale;
+                elysiaMat.normalFactor = static_cast<float>(gMat.normalTexture.scale);
                 elysiaMat.metallicFactor = (float)pbr.metallicFactor;
                 elysiaMat.roughnessFactor = (float)pbr.roughnessFactor;
                 elysiaMat.emissiveFactor = Vector3((float)gMat.emissiveFactor[0],
                                                    (float)gMat.emissiveFactor[1],
                                                    (float)gMat.emissiveFactor[2]);
                 elysiaMat.opacity = (float)pbr.baseColorFactor[3];
-                elysiaMat.alphaCutoff = (float)gMat.alphaCutoff;
+                elysiaMat.alphaCutoff = (elysiaMat.alpha == LoadedMaterial::Alpha::Masked)
+                                            ? static_cast<float>(gMat.alphaCutoff)
+                                            : 0.0f;
                 elysiaMat.specularFactor = 0.5f;
                 elysiaMat.shadingModelID = 1;
 
-                // 纹理映射逻辑
-                auto getTexturePath = [&](const tinygltf::Model& model, int textureIndex) -> std::wstring
+                // Resolve texture URI with MSFT_texture_dds preference when present.
+                auto getTexturePath = [&](const tinygltf::Model& gltf, int textureIndex) -> std::wstring
                 {
-                    if (textureIndex >= 0 && textureIndex < model.textures.size())
-                    {
-                        return fileDir + StringToWstring(model.images[model.textures[textureIndex].source].uri);
-                    }
-                    else
-                    {
+                    if (textureIndex < 0 || textureIndex >= static_cast<int>(gltf.textures.size()))
                         return L"";
+
+                    const auto& tex = gltf.textures[textureIndex];
+                    int imageIndex = tex.source;
+                    auto ddsExt = tex.extensions.find("MSFT_texture_dds");
+                    if (ddsExt != tex.extensions.end() && ddsExt->second.IsObject() &&
+                        ddsExt->second.Has("source"))
+                    {
+                        const int ddsSource = ddsExt->second.Get("source").GetNumberAsInt();
+                        if (ddsSource >= 0 && ddsSource < static_cast<int>(gltf.images.size()))
+                            imageIndex = ddsSource;
                     }
+                    if (imageIndex < 0 || imageIndex >= static_cast<int>(gltf.images.size()))
+                        return L"";
+
+                    return (std::filesystem::path(fileDir) / StringToWstring(gltf.images[imageIndex].uri))
+                        .lexically_normal()
+                        .wstring();
                 };
 
                 elysiaMat.textureNames[(int)MaterialTextureType::Albedo] = getTexturePath(
@@ -1554,7 +1589,115 @@ namespace ElysiaModel
                 elysiaMat.textureNames[(int)MaterialTextureType::Occlusion] = getTexturePath(
                     gltfModel,
                     gMat.occlusionTexture.index);
+                elysiaMat.textureNames[(int)MaterialTextureType::Specular] = L"";
                 elysiaMat.textureNames[(int)MaterialTextureType::Height] = L"";
+
+                // Support KHR_materials_pbrSpecularGlossiness (used by Amazon Lumberyard Bistro).
+                auto sgExt = gMat.extensions.find("KHR_materials_pbrSpecularGlossiness");
+                if (sgExt != gMat.extensions.end() && sgExt->second.IsObject())
+                {
+                    const auto& sg = sgExt->second;
+                    if (sg.Has("diffuseFactor") && sg.Get("diffuseFactor").IsArray())
+                    {
+                        const auto& df = sg.Get("diffuseFactor");
+                        if (df.ArrayLen() >= 3)
+                        {
+                            elysiaMat.albedoFactor = Vector3(
+                                static_cast<float>(df.Get(0).GetNumberAsDouble()),
+                                static_cast<float>(df.Get(1).GetNumberAsDouble()),
+                                static_cast<float>(df.Get(2).GetNumberAsDouble()));
+                        }
+                        if (df.ArrayLen() >= 4)
+                        {
+                            elysiaMat.opacity = static_cast<float>(df.Get(3).GetNumberAsDouble());
+                        }
+                    }
+
+                    Vector3 specFactor(1.0f, 1.0f, 1.0f);
+                    if (sg.Has("specularFactor") && sg.Get("specularFactor").IsArray())
+                    {
+                        const auto& sf = sg.Get("specularFactor");
+                        if (sf.ArrayLen() >= 3)
+                        {
+                            specFactor = Vector3(
+                                static_cast<float>(sf.Get(0).GetNumberAsDouble()),
+                                static_cast<float>(sf.Get(1).GetNumberAsDouble()),
+                                static_cast<float>(sf.Get(2).GetNumberAsDouble()));
+                        }
+                    }
+
+                    float glossinessFactor = 1.0f;
+                    if (sg.Has("glossinessFactor"))
+                    {
+                        glossinessFactor = static_cast<float>(sg.Get("glossinessFactor").GetNumberAsDouble());
+                    }
+
+                    int diffuseTexIndex = -1;
+                    if (sg.Has("diffuseTexture") && sg.Get("diffuseTexture").IsObject() &&
+                        sg.Get("diffuseTexture").Has("index"))
+                    {
+                        diffuseTexIndex = sg.Get("diffuseTexture").Get("index").GetNumberAsInt();
+                    }
+
+                    int specGlossTexIndex = -1;
+                    if (sg.Has("specularGlossinessTexture") && sg.Get("specularGlossinessTexture").IsObject() &&
+                        sg.Get("specularGlossinessTexture").Has("index"))
+                    {
+                        specGlossTexIndex = sg.Get("specularGlossinessTexture").Get("index").GetNumberAsInt();
+                    }
+
+                    elysiaMat.textureNames[(int)MaterialTextureType::Albedo] = getTexturePath(
+                        gltfModel,
+                        diffuseTexIndex);
+                    elysiaMat.textureNames[(int)MaterialTextureType::Specular] = getTexturePath(
+                        gltfModel,
+                        specGlossTexIndex);
+                    elysiaMat.textureNames[(int)MaterialTextureType::Roughness] = L"";
+                    elysiaMat.textureNames[(int)MaterialTextureType::Metallic] = L"";
+
+                    const float maxSpec = std::max(specFactor.x, std::max(specFactor.y, specFactor.z));
+                    if (specGlossTexIndex >= 0)
+                    {
+                        // Per-pixel SpecGloss->MetalRough conversion runs in GBuffer.hlsl.
+                        elysiaMat.specularFactor = maxSpec;
+                        elysiaMat.roughnessFactor = std::clamp(glossinessFactor, 0.0f, 1.0f);
+                        elysiaMat.metallicFactor = 0.0f;
+                    }
+                    else
+                    {
+                        constexpr float kDielectricSpec = 0.04f;
+                        const float oneMinusSpec = 1.0f - maxSpec;
+                        const float perceivedDiff = std::sqrt(
+                            0.299f * elysiaMat.albedoFactor.x * elysiaMat.albedoFactor.x +
+                            0.587f * elysiaMat.albedoFactor.y * elysiaMat.albedoFactor.y +
+                            0.114f * elysiaMat.albedoFactor.z * elysiaMat.albedoFactor.z);
+                        const float perceivedSpec = std::sqrt(
+                            0.299f * specFactor.x * specFactor.x +
+                            0.587f * specFactor.y * specFactor.y +
+                            0.114f * specFactor.z * specFactor.z);
+                        float metallic = 0.0f;
+                        if (perceivedSpec >= kDielectricSpec)
+                        {
+                            const float a = kDielectricSpec;
+                            const float b = perceivedDiff * oneMinusSpec / (1.0f - a) + perceivedSpec - 2.0f * a;
+                            const float c = a - perceivedSpec;
+                            const float D = std::max(b * b - 4.0f * a * c, 0.0f);
+                            metallic = std::clamp((-b + std::sqrt(D)) / (2.0f * a), 0.0f, 1.0f);
+                        }
+                        const Vector3 baseFromDiff = elysiaMat.albedoFactor *
+                            (oneMinusSpec / (1.0f - kDielectricSpec)) / std::max(1.0f - metallic, 1e-4f);
+                        const Vector3 baseFromSpec = (specFactor - Vector3(kDielectricSpec * (1.0f - metallic))) /
+                            std::max(metallic, 1e-4f);
+                        const float blend = metallic * metallic;
+                        elysiaMat.albedoFactor = Vector3(
+                            std::clamp(baseFromDiff.x * (1.0f - blend) + baseFromSpec.x * blend, 0.0f, 1.0f),
+                            std::clamp(baseFromDiff.y * (1.0f - blend) + baseFromSpec.y * blend, 0.0f, 1.0f),
+                            std::clamp(baseFromDiff.z * (1.0f - blend) + baseFromSpec.z * blend, 0.0f, 1.0f));
+                        elysiaMat.metallicFactor = metallic;
+                        elysiaMat.roughnessFactor = std::clamp(1.0f - glossinessFactor, 0.04f, 1.0f);
+                        elysiaMat.specularFactor = 0.5f;
+                    }
+                }
 
                 model.materials.push_back(elysiaMat);
                 matIndex ++;
