@@ -20,16 +20,13 @@ namespace ElysiaRenderer
 {
     using namespace ElysiaHelper;
 
-    namespace
+    static Vector3 ComputeStableLightUp(const Vector3& lightDir, const Vector3& previousUp)
     {
-        Vector3 ComputeStableLightUp(const Vector3& lightDir, const Vector3& previousUp)
-        {
-            Vector3 up = previousUp - lightDir * previousUp.Dot(lightDir);
-            if (up.LengthSquared() < 1.e-6f)
-                up = std::abs(lightDir.y) < 0.99f ? Vector3::UnitY : Vector3::UnitX;
-            up.Normalize();
-            return up;
-        }
+        Vector3 up = previousUp - lightDir * previousUp.Dot(lightDir);
+        if (up.LengthSquared() < 1.e-6f)
+            up = std::abs(lightDir.y) < 0.99f ? Vector3::UnitY : Vector3::UnitX;
+        up.Normalize();
+        return up;
     }
 
     VSMShadowTechnique::~VSMShadowTechnique()
@@ -182,41 +179,44 @@ namespace ElysiaRenderer
             return;
 
         const auto& vsmParam = UserData::GetInstance().vsmParameter;
-        const float firstLevelRadius = std::max(vsmParam.firstLevelRadius, 0.5f);
-        const float minZHalfRange = std::max(vsmParam.minZHalfRange, 10.0f);
-
-        Vector3 lightDir = mainLight.GetLightDir();
-        lightDir.Normalize();
-        m_lightUp = ComputeStableLightUp(lightDir, m_lightUp);
-
-        // Matches DX12Shadow.cpp coordinate convention (left-handed, Standard-Z: near 0.0, far 1.0).
-        const Matrix lightViewMat = Matrix::CreateLookAt(-lightDir, Vector3::Zero, m_lightUp);
-        const Matrix lightViewInv = lightViewMat.Invert();
-        const Vector3 camPosLS = Vector3::Transform(camera.GetPosition(), lightViewMat);
+        const int firstLevel = ClampVSMFirstLevel(vsmParam.firstLevel);
+        const float minZHalfRange = MathHelper::Max(vsmParam.minZHalfRange, 10.0f);
 
         const UINT virtualRes = m_dimPages * kVSMPageSize;
+        const int64_t snapStepPages = static_cast<int64_t>(MathHelper::Max(m_dimPages / 4u, 1u));
         for (UINT c = 0; c < m_clipmapCount; ++c)
         {
-            const float radius = firstLevelRadius * static_cast<float>(1u << c);
-            const float pageWorldSize = (2.0f * radius) / static_cast<float>(m_dimPages);
-            const float texelWorldSize = (2.0f * radius) / static_cast<float>(virtualRes);
+            const int absoluteLevel = firstLevel + static_cast<int>(c);
+            const float levelRadius = std::pow(2.0f, static_cast<float>(absoluteLevel + 1));
 
-            // Snap each clipmap center to an integer virtual page boundary in light space so
-            // cross-frame camera movement shifts cached pages by exact integer page offsets.
-            const int64_t snapX = static_cast<int64_t>(std::floor(camPosLS.x / pageWorldSize));
-            const int64_t snapY = static_cast<int64_t>(std::floor(camPosLS.y / pageWorldSize));
+            Vector3 lightDir = mainLight.GetLightDir();
+            lightDir.Normalize();
+            m_lightUp = ComputeStableLightUp(lightDir, m_lightUp);
 
-            const float centerX = static_cast<float>(snapX) * pageWorldSize;
-            const float centerY = static_cast<float>(snapY) * pageWorldSize;
-            const float zHalfRange = std::max(minZHalfRange, radius * 4.0f);
+            const Matrix lightViewMat = Matrix::CreateLookAt(-lightDir, Vector3::Zero, m_lightUp);
+            const Matrix lightViewInv = lightViewMat.Invert();
+            const Vector3 camPosLS = Vector3::Transform(camera.GetPosition(), lightViewMat);
+
+            const float halfLevelDim = 2.0f * levelRadius;
+            const float fullLevelDim = 2.0f * halfLevelDim; // 4 * levelRadius
+            const float pageWorldSize = fullLevelDim / static_cast<float>(m_dimPages);
+            const float texelWorldSize = fullLevelDim / static_cast<float>(virtualRes);
+            const float snapStepWorld = static_cast<float>(snapStepPages) * pageWorldSize;
+
+            const int64_t snapX = static_cast<int64_t>(std::floor(camPosLS.x / snapStepWorld + 0.5f));
+            const int64_t snapY = static_cast<int64_t>(std::floor(camPosLS.y / snapStepWorld + 0.5f));
+
+            const float centerX = static_cast<float>(snapX) * snapStepWorld;
+            const float centerY = static_cast<float>(snapY) * snapStepWorld;
+            const float zHalfRange = MathHelper::Max(minZHalfRange, levelRadius * 4.0f);
 
             const float nearZ = camPosLS.z - zHalfRange;
             const float farZ = camPosLS.z + zHalfRange;
             const Matrix lightProjMat = Matrix::CreateOrthographicOffCenter(
-                centerX - radius,
-                centerX + radius,
-                centerY - radius,
-                centerY + radius,
+                centerX - halfLevelDim,
+                centerX + halfLevelDim,
+                centerY - halfLevelDim,
+                centerY + halfLevelDim,
                 nearZ,
                 farZ);
 
@@ -224,12 +224,14 @@ namespace ElysiaRenderer
                 Vector3(centerX, centerY, camPosLS.z),
                 lightViewInv);
 
+            // Cross-frame page offset in D3D12 UV/page coordinates (u = 0.5 + 0.5*x, v = 0.5 - 0.5*y):
+            // shifting center +X moves static points -vPage.x; shifting center +Y moves them +vPage.y.
             int64_t pageDeltaX = 0;
             int64_t pageDeltaY = 0;
             if (m_bHasPrevSnap && c < m_prevSnapCoords.size())
             {
-                pageDeltaX = m_prevSnapCoords[c].x - snapX;
-                pageDeltaY = m_prevSnapCoords[c].y - snapY;
+                pageDeltaX = (m_prevSnapCoords[c].x - snapX) * snapStepPages;
+                pageDeltaY = (snapY - m_prevSnapCoords[c].y) * snapStepPages;
             }
             m_prevSnapCoords[c] = {snapX, snapY};
 
@@ -238,7 +240,7 @@ namespace ElysiaRenderer
                 snappedCenterWS.x,
                 snappedCenterWS.y,
                 snappedCenterWS.z,
-                radius);
+                levelRadius);
             m_cascades[c].PageOffsetAndBias = Vector4(
                 static_cast<float>(pageDeltaX),
                 static_cast<float>(pageDeltaY),
@@ -268,9 +270,6 @@ namespace ElysiaRenderer
             }
         }
 
-        // Next M0 passes (ClearTables -> MarkPages -> AllocatePages -> ClearPhysicalPages ->
-        // VSMDepthWrite -> VSMProject) will populate m_pPageTableRT / m_pPageRequestRT /
-        // m_pPhysicalPoolRT and write ctx.pShadowMaskRT. Until then, output a clean lit mask.
         if (ctx.clearShadowMaskToLit)
         {
             ctx.clearShadowMaskToLit(ctx.pShadowMaskRT);

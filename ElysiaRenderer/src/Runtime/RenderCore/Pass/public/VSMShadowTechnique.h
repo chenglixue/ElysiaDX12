@@ -14,11 +14,10 @@ namespace ElysiaRenderer
         struct alignas(16) VSMCascadeData
         {
             Matrix LightViewProj; // World -> Light Clip (Standard-Z: near 0.0, far 1.0)
-            Vector4 WorldCenterAndRadius; // xyz = page-snapped world center, w = clipmap radius
+            Vector4 WorldCenterAndRadius; // xyz = snapped world center, w = flip radius R_c (ortho half-extent = 2 * R_c)
             Vector4 PageOffsetAndBias;
-            // xy = integer page delta from previous frame, z = texel world width, w = zHalfRange
+            // xy = D3D12 integer page delta from previous frame (newVPage - oldVPage), z = texel world width, w = zHalfRange
         };
-
         static_assert(sizeof(VSMCascadeData) == 96, "VSMCascadeData must match VSMCommon.hlsli layout");
 
         VSMShadowTechnique() = default;

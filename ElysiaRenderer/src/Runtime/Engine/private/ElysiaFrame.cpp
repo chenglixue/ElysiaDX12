@@ -1435,13 +1435,14 @@ namespace ElysiaEngine
                 };
                 ElysiaRenderer::EnumCombo("Physical Page Pool", &vsm.physicalPool, describePhysicalPool);
 
-                ImGui::SliderFloat("First Level Radius (m)", &vsm.firstLevelRadius, 1.0f, 32.0f, "%.1f m");
+                ImGui::SliderInt("First Level", &vsm.firstLevel, kVSMMinFirstLevel, kVSMMaxFirstLevel);
                 if (ImGui::IsItemHovered())
                 {
                     ImGui::SetTooltip(
-                        "World-space half-extent of clipmap level 0 (UE Clipmap.FirstLevel).\n"
-                        "Level k covers radius = FirstLevelRadius * 2^k.");
+                        "Finest absolute clipmap level (UE r.Shadow.Virtual.Clipmap.FirstLevel, world unit = meters).\n"
+                        "AbsoluteLevel = FirstLevel + i; level L covers flip radius R(L) = 2^(L + 1) with ortho half-extent 2 * R(L).");
                 }
+                vsm.firstLevel = ClampVSMFirstLevel(vsm.firstLevel);
                 ImGui::SliderFloat("Resolution LOD Bias", &vsm.resolutionLodBias, -2.0f, 2.0f, "%.2f");
                 if (ImGui::IsItemHovered())
                 {
@@ -1457,13 +1458,18 @@ namespace ElysiaEngine
                 const UINT poolPagesX = GetVSMPhysicalPoolPagesPerAxis(vsm.physicalPool);
                 const UINT maxPhysPages = poolPagesX * poolPagesX;
                 const UINT poolRes = poolPagesX * kVSMPageSize;
-                const float maxRadius = vsm.firstLevelRadius * static_cast<float>(1u << (clipCount - 1u));
+                const int firstLevel = ClampVSMFirstLevel(vsm.firstLevel);
+                const int lastLevel = firstLevel + static_cast<int>(clipCount) - 1;
+                const float firstFlipRadius = std::pow(2.0f, static_cast<float>(firstLevel + 1));
+                const float maxRadius = std::pow(2.0f, static_cast<float>(lastLevel + 1));
                 const float pageTablesMB =
                     static_cast<float>(2ull * dimPages * (dimPages * clipCount) * sizeof(UINT)) / (1024.0f * 1024.0f);
                 const float poolMB =
                     static_cast<float>(static_cast<UINT64>(poolRes) * poolRes * sizeof(UINT)) / (1024.0f * 1024.0f);
-                ImGui::TextDisabled("Coverage: %.1fm .. %.1fm | Virtual: %ux%u",
-                                    vsm.firstLevelRadius,
+                ImGui::TextDisabled("Levels: %d..%d | Coverage: %.1fm .. %.1fm | Virtual: %ux%u",
+                                    firstLevel,
+                                    lastLevel,
+                                    firstFlipRadius,
                                     maxRadius,
                                     dimPages * kVSMPageSize,
                                     dimPages * kVSMPageSize);

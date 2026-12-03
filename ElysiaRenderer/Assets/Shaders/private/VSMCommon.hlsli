@@ -24,8 +24,8 @@
 struct VSMCascadeData
 {
     row_major float4x4 LightViewProj;  // World -> Light Clip (Standard-Z: near 0.0, far 1.0)
-    float4 WorldCenterAndRadius;       // xyz = page-snapped world center, w = clipmap radius
-    float4 PageOffsetAndBias;          // xy = cross-frame integer page delta, z = texel world width, w = zHalfRange
+    float4 WorldCenterAndRadius;       // xyz = snapped world center, w = flip radius R_c (ortho half-extent = 2 * R_c)
+    float4 PageOffsetAndBias;          // xy = D3D12 integer page delta (newVPage - oldVPage), z = texel world width, w = zHalfRange
 };
 
 // All clipmap levels are stacked vertically in one 2D R32_UINT texture of size [dimPages, dimPages * clipmapCount].
@@ -54,17 +54,49 @@ uint2 VSMPhysIndexToPage(uint idx, uint physPoolPagesX)
     return uint2(idx % physPoolPagesX, idx / physPoolPagesX);
 }
 
-// Select clipmap level by distance from camera plus UE-style ResolutionLodBiasDirectional.
+// Select clipmap level index by distance from camera plus UE-style ResolutionLodBiasDirectional.
+// AbsoluteLevel = floor(log2(dist) + resolutionLodBias), ClipmapIndex = clamp(AbsoluteLevel - firstLevel, 0, clipmapCount - 1).
+// Because floor rounds down, absolute level L handles dist up to flip radius R(L) = 2^(L + 1);
+// UpdateClipmaps allocates HalfLevelDim = 2 * R(L) with snap step R(L) (margin >= 1.5 * R(L)),
+// guaranteeing all selected pixels with resolutionLodBias >= -0.58 fall strictly inside [0, 1] UV.
 uint VSMChooseClipmapLevel(float3 posWS,
                            float3 camPosWS,
-                           float firstLevelRadius,
+                           int firstLevel,
                            float resolutionLodBias,
                            uint clipmapCount)
 {
     float dist = length(posWS - camPosWS);
-    float rawLevel = log2(max(dist / max(firstLevelRadius, 1e-3f), 1.0f)) + resolutionLodBias;
-    int level = (int)floor(rawLevel);
-    return (uint)clamp(level, 0, (int)clipmapCount - 1);
+    float rawLevel = log2(max(dist, 1e-4f)) + resolutionLodBias;
+    int absLevel = (int)floor(rawLevel);
+    return (uint)clamp(absLevel - firstLevel, 0, (int)clipmapCount - 1);
+}
+
+// Project posWS into the selected clipmap level; if aggressive negative resolutionLodBias
+// pushes shadowUV outside [0, 1), step up to the enclosing coarser level.
+bool VSMSelectClipmapLevelAndUV(float3 posWS,
+                                float3 camPosWS,
+                                int firstLevel,
+                                float resolutionLodBias,
+                                uint clipmapCount,
+                                StructuredBuffer<VSMCascadeData> cascades,
+                                out uint outLevel,
+                                out float3 outShadowUVZ)
+{
+    uint level = VSMChooseClipmapLevel(posWS, camPosWS, firstLevel, resolutionLodBias, clipmapCount);
+    for (; level < clipmapCount; ++level)
+    {
+        float4 clipPos = mul(float4(posWS, 1.0f), cascades[level].LightViewProj);
+        float2 shadowUV = float2(clipPos.x * 0.5f + 0.5f, 0.5f - clipPos.y * 0.5f);
+        if (all(shadowUV >= 0.0f) && all(shadowUV < 1.0f))
+        {
+            outLevel = level;
+            outShadowUVZ = float3(shadowUV, clipPos.z);
+            return true;
+        }
+    }
+    outLevel = clipmapCount - 1u;
+    outShadowUVZ = float3(0.0f, 0.0f, 1.0f);
+    return false;
 }
 
 #endif

@@ -755,7 +755,8 @@ namespace ElysiaRenderer
         data.vsmParameter.clipmapCount = static_cast<int>(ClampVSMClipmapCount(data.vsmParameter.clipmapCount));
         setEnum("VSM", "VirtualPageDim", data.vsmParameter.virtualPageDim, kVSMVirtualPageDims);
         setEnum("VSM", "PhysicalPool", data.vsmParameter.physicalPool, kVSMPhysicalPoolPresets);
-        setFloat("VSM", "FirstLevelRadius", data.vsmParameter.firstLevelRadius);
+        setInt("VSM", "FirstLevel", data.vsmParameter.firstLevel);
+        data.vsmParameter.firstLevel = ClampVSMFirstLevel(data.vsmParameter.firstLevel);
         setFloat("VSM", "ResolutionLodBias", data.vsmParameter.resolutionLodBias);
         setFloat("VSM", "NormalBiasTexels", data.vsmParameter.normalBiasTexels);
         setFloat("VSM", "MinZHalfRange", data.vsmParameter.minZHalfRange);
@@ -1631,7 +1632,7 @@ namespace ElysiaRenderer
         emitInt("VSM", "ClipmapCount", data.vsmParameter.clipmapCount);
         emitEnum("VSM", "VirtualPageDim", data.vsmParameter.virtualPageDim, kVSMVirtualPageDims);
         emitEnum("VSM", "PhysicalPool", data.vsmParameter.physicalPool, kVSMPhysicalPoolPresets);
-        emitFloat("VSM", "FirstLevelRadius", data.vsmParameter.firstLevelRadius);
+        emitInt("VSM", "FirstLevel", data.vsmParameter.firstLevel);
         emitFloat("VSM", "ResolutionLodBias", data.vsmParameter.resolutionLodBias);
         emitFloat("VSM", "NormalBiasTexels", data.vsmParameter.normalBiasTexels);
         emitFloat("VSM", "MinZHalfRange", data.vsmParameter.minZHalfRange);

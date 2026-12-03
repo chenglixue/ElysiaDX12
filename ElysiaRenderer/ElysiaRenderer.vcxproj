@@ -364,6 +364,7 @@
         <ClInclude Include="src\Runtime\RenderCore\public\TextureManager.h"/>
         <ClInclude Include="src\Runtime\RenderCore\public\TonemapUtility.h"/>
         <ClInclude Include="src\Runtime\RenderCore\public\VSM\FVirtualShadowMap.h"/>
+        <ClInclude Include="src\Runtime\RenderCore\public\VSM\VirtualShadowMapClipmap.h"/>
         <ClInclude Include="src\Runtime\RenderCore\public\VSM\VirtualShadowMapDefinitions.h"/>
         <ClInclude Include="src\Runtime\Resource\public\File.h"/>
         <ClInclude Include="src\Runtime\Resource\Model\public\AssimpLoader.h"/>
@@ -655,6 +656,7 @@
         <ClCompile Include="src\Runtime\RenderCore\private\SelectionManager.cpp"/>
         <ClCompile Include="src\Runtime\RenderCore\private\ShaderVariantManager.cpp"/>
         <ClCompile Include="src\Runtime\RenderCore\private\TextureManager.cpp"/>
+        <ClCompile Include="src\Runtime\RenderCore\private\VSM\VirtualShadowMapClipmap.cpp"/>
         <ClCompile Include="src\Runtime\Resource\private\File.cpp"/>
         <ClCompile Include="src\Runtime\Resource\Model\private\AssimpLoader.cpp">
             <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>
@@ -958,9 +960,6 @@
         <None Include="Assets\Shaders\public\PostProcess\CS_TwoTwoMinHIZ.hlsl">
             <FileType>Document</FileType>
         </None>
-    </ItemGroup>
-    <ItemGroup>
-        <Folder Include="src\Runtime\RenderCore\private\VSM\"/>
     </ItemGroup>
     <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
     <ImportGroup Label="ExtensionTargets">
