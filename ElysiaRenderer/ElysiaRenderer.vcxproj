@@ -335,8 +335,10 @@
         <ClInclude Include="src\Runtime\RenderCore\Pass\public\PreDrawPass.h"/>
         <ClInclude Include="src\Runtime\RenderCore\Pass\public\RenderPassData.h"/>
         <ClInclude Include="src\Runtime\RenderCore\Pass\public\SelectionOutlinePass.h"/>
-        <ClInclude Include="src\Runtime\RenderCore\Pass\public\ShadowPass.h"/>
-        <ClInclude Include="src\Runtime\RenderCore\Pass\public\ShadowProjectionPass.h"/>
+        <ClInclude Include="src\Runtime\RenderCore\Pass\public\IShadowTechnique.h"/>
+        <ClInclude Include="src\Runtime\RenderCore\Pass\public\ClassicShadowTechnique.h"/>
+        <ClInclude Include="src\Runtime\RenderCore\Pass\public\VSMShadowTechnique.h"/>
+        <ClInclude Include="src\Runtime\RenderCore\Pass\public\ShadowCoordinatorPass.h"/>
         <ClInclude Include="src\Runtime\RenderCore\Pass\public\SharpenPass.h"/>
         <ClInclude Include="src\Runtime\RenderCore\Pass\public\SkyboxPass.h"/>
         <ClInclude Include="src\Runtime\RenderCore\Pass\public\SSSRPass.h"/>
@@ -361,6 +363,8 @@
         <ClInclude Include="src\Runtime\RenderCore\public\TAAUtility.h"/>
         <ClInclude Include="src\Runtime\RenderCore\public\TextureManager.h"/>
         <ClInclude Include="src\Runtime\RenderCore\public\TonemapUtility.h"/>
+        <ClInclude Include="src\Runtime\RenderCore\public\VSM\FVirtualShadowMap.h"/>
+        <ClInclude Include="src\Runtime\RenderCore\public\VSM\VirtualShadowMapDefinitions.h"/>
         <ClInclude Include="src\Runtime\Resource\public\File.h"/>
         <ClInclude Include="src\Runtime\Resource\Model\public\AssimpLoader.h"/>
         <ClInclude Include="src\Runtime\Resource\Model\public\LoadedModel.h"/>
@@ -629,8 +633,9 @@
         <ClCompile Include="src\Runtime\RenderCore\Pass\private\GIPass.cpp"/>
         <ClCompile Include="src\Runtime\RenderCore\Pass\private\OpaquePass.cpp"/>
         <ClCompile Include="src\Runtime\RenderCore\Pass\private\PreDrawPass.cpp"/>
-        <ClCompile Include="src\Runtime\RenderCore\Pass\private\ShadowPass.cpp"/>
-        <ClCompile Include="src\Runtime\RenderCore\Pass\private\ShadowProjectionPass.cpp"/>
+        <ClCompile Include="src\Runtime\RenderCore\Pass\private\ClassicShadowTechnique.cpp"/>
+        <ClCompile Include="src\Runtime\RenderCore\Pass\private\VSMShadowTechnique.cpp"/>
+        <ClCompile Include="src\Runtime\RenderCore\Pass\private\ShadowCoordinatorPass.cpp"/>
         <ClCompile Include="src\Runtime\RenderCore\Pass\private\SharpenPass.cpp"/>
         <ClCompile Include="src\Runtime\RenderCore\Pass\private\SkyboxPass.cpp"/>
         <ClCompile Include="src\Runtime\RenderCore\Pass\private\SSSRPass.cpp"/>
@@ -953,6 +958,9 @@
         <None Include="Assets\Shaders\public\PostProcess\CS_TwoTwoMinHIZ.hlsl">
             <FileType>Document</FileType>
         </None>
+    </ItemGroup>
+    <ItemGroup>
+        <Folder Include="src\Runtime\RenderCore\private\VSM\"/>
     </ItemGroup>
     <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
     <ImportGroup Label="ExtensionTargets">

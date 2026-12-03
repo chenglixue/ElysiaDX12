@@ -482,6 +482,6 @@ namespace ElysiaRenderer
         if (ae.visualizeHDR)
             DoSnapshotHdr();
 
-        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "AutoExposure");
+        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "Auto Exposure/AutoExposure");
     }
 }

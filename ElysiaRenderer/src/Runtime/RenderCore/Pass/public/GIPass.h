@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <array>
 #include "BasePass.h"
 #include "Programs/public/SBTHelper.h"
 #include "Runtime/RenderCore/public/RenderResource.h"
@@ -37,6 +38,9 @@ namespace ElysiaRenderer
             static inline size_t g_GridSpacing = PropertyToID(L"g_GridSpacing");
             static inline size_t g_GridOrigin = PropertyToID(L"g_GridOrigin");
             static inline size_t g_GridDimensions = PropertyToID(L"g_GridDimensions");
+            static inline size_t g_ProbeScrollOffsets = PropertyToID(L"g_ProbeScrollOffsets");
+            static inline size_t g_ProbeScrollDelta = PropertyToID(L"g_ProbeScrollDelta");
+            static inline size_t g_CascadeDataBufferIndex = PropertyToID(L"g_CascadeDataBufferIndex");
             static inline size_t g_ProbeRadius = PropertyToID(L"g_ProbeRadius");
             static inline size_t g_RandomRotation = PropertyToID(L"g_RandomRotation");
             static inline size_t g_ProbeOffsetsIndex = PropertyToID(L"g_ProbeOffsetsIndex");
@@ -76,10 +80,27 @@ namespace ElysiaRenderer
             static inline size_t pre_viewProjMatrix_I = PropertyToID(L"pre_viewProjMatrix_I");
         };
 
+        struct alignas(16) DDGICascadeData
+        {
+            Vector4 GridOrigin = Vector4::Zero;
+            Vector4 GridSpacing = Vector4(2.0f, 2.0f, 2.0f, 0.0f);
+            Vector4 ScrollOffsets = Vector4::Zero;
+            Vector4 ScrollDelta = Vector4::Zero;
+        };
+
+        static inline constexpr UINT Cascade_Count = 2;
+        static inline const UINT3 Grid_Dimensions = UINT3(24, 10, 24);
+        static inline constexpr UINT Probes_Per_Cascade = 24 * 10 * 24;
+        static inline constexpr UINT Probe_Count = Probes_Per_Cascade * Cascade_Count;
+        static inline constexpr UINT Rays_Per_Probe = 128;
+
         static inline D3D12_VERTEX_BUFFER_VIEW m_vertexView;
         static inline D3D12_INDEX_BUFFER_VIEW m_indexView;
-        static inline Vector3 m_gridSpacing;
-        static inline Vector3 m_gridOrigin;
+        static inline Vector3 m_gridSpacing = Vector3(2.0f, 2.0f, 2.0f);
+        static inline Vector3 m_gridOrigin = Vector3::Zero;
+        static inline DirectX::XMINT3 m_probeScrollOffsets = {0, 0, 0};
+        static inline DirectX::XMINT3 m_probeScrollDelta = {0, 0, 0};
+        static inline std::array<DDGICascadeData, Cascade_Count> m_cascades{};
         static inline BufferHandle m_vertexBuffer = nullptr;
         static inline BufferHandle m_indexBuffer = nullptr;
         static inline BufferHandle m_pRayDataBuffer = nullptr;
@@ -87,6 +108,7 @@ namespace ElysiaRenderer
         static inline BufferHandle m_pProbeOffsetBuffer;
         static inline BufferHandle m_pProbeStateBuffer = nullptr;
         static inline BufferHandle m_pProbeRelocationLUTBuffer = nullptr;
+        static inline BufferHandle m_pCascadeDataBuffer = nullptr;
         static inline BufferHandle m_pGIDataBuffer = nullptr;
 
         static inline RenderTexture* m_pProbeOffsetIndexRT = nullptr;
@@ -94,9 +116,6 @@ namespace ElysiaRenderer
         static inline RenderTexture* m_pDistanceRT = nullptr;
         static inline constexpr UINT NumVertices = 12;
         static inline constexpr UINT NumIndices = 60;
-        static inline constexpr UINT Probe_Count = 10648;
-        static inline const UINT3 Grid_Dimensions = UINT3(22, 22, 22);
-        static inline constexpr UINT Rays_Per_Probe = 128;
         static inline Vector4 m_RandomRotation;
 
     public:
@@ -110,6 +129,7 @@ namespace ElysiaRenderer
 
     private:
 #define GI_PASS_LIST(X) \
+        X(CLEAR_SCROLLED_PROBES,         "public\\GI\\CS_DDGI.hlsl",               true,  ClearScrolledProbes) \
         X(RELOCATE_PROBES_PASS,          "public\\GI\\CS_DDGI.hlsl",               true,  RelocateProbes) \
         X(CLEAR_PROBE_OFFSET_PASS,       "public\\GI\\CS_DDGI.hlsl",               true,  ClearProbeOffsetBuffer) \
         X(PROBE_IRRADIANCE_BLENDING,     "public\\GI\\CS_DDGI.hlsl",               true,  ProbeIrradianceBlending) \
@@ -190,7 +210,13 @@ namespace ElysiaRenderer
         ComPtr<ID3D12RootSignature> m_pGlobalRootSig;
         ComPtr<ID3D12StateObject> m_pRTPSO;
         bool m_raytracingSbtReady = false;
+        size_t m_sbtHitGroupCapacity = 0;
         mutable std::vector<std::wstring> m_tempStrings;
+        uint64_t m_cachedTopologyVersion = 0;
+        uint64_t m_cachedTransformVersion = 0;
+        uint64_t m_cachedMaterialVersion = 0;
+        std::vector<Entity*> m_cachedMeshEntities;
+        std::vector<D3D12_RAYTRACING_INSTANCE_DESC> m_tlasInstanceDescs;
         BufferHandle m_pTLASBuffer = nullptr;
         BufferHandle m_pTLASScratchBuffer = nullptr;
         BufferHandle m_pTLASUploadBuffer = nullptr;
@@ -235,6 +261,16 @@ namespace ElysiaRenderer
         };
 #pragma endregion
 
+        bool m_volumeInitialized = false;
+        bool m_prevFollowCamera = true;
+        float m_prevFarCascadeScale = 3.0f;
+        Vector3 m_prevProbeSpacing = Vector3::Zero;
+        Vector3 m_prevManualOrigin = Vector3::Zero;
+        std::array<DirectX::XMINT3, Cascade_Count> m_cascadeScrollOffsets{};
+        std::array<DirectX::XMINT3, Cascade_Count> m_cascadeScrollDeltas{};
+
+        void UpdateScrollingVolume();
+        void ClearScrolledProbes();
         void InitProbeOffsetIndex();
         void ResetProbeStates();
         void UpdateProbeStates();
@@ -253,6 +289,8 @@ namespace ElysiaRenderer
         void CreateRaytracingStateObject();
         void BuildRaytracingShaderTable(size_t entityCount);
         void CreateDXRRootSignature(ID3D12Device* pDevice);
+        void RebuildCachedMeshList();
+        void UploadInstanceData();
         void GenerateTLAS(const std::vector<Entity*>& entities);
         std::vector<D3D12_SAMPLER_DESC> GenerateSampler();
 

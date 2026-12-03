@@ -101,13 +101,6 @@ namespace ElysiaRenderer
         {DebugMode::AABB, "AABB"},
     };
 
-    // Extra overlays that stay in Render Settings, not the viewport View Mode menu.
-    inline constexpr DebugMode kDebugOverlayModes[] =
-    {
-        DebugMode::Bloom,
-        DebugMode::SSSR,
-    };
-
     inline bool ModeListContains(const BufferVisualizationEntry* entries, size_t count, DebugMode mode)
     {
         for (size_t i = 0; i < count; ++i)
@@ -149,25 +142,24 @@ namespace ElysiaRenderer
                                 mode);
     }
 
+    inline bool IsSSSRVisualizationMode(DebugMode mode)
+    {
+        return mode == DebugMode::SSSR ||
+               mode == DebugMode::SSSRHIZ ||
+               mode == DebugMode::SSSRTileClassify;
+    }
+
     inline bool IsViewportViewMode(DebugMode mode)
     {
         return mode == DebugMode::None ||
                mode == DebugMode::Emission ||
                mode == DebugMode::LightingOnly ||
                mode == DebugMode::Wireframe ||
+               mode == DebugMode::Bloom ||
                IsBufferVisualizationMode(mode) ||
                IsShadowVisualizationMode(mode) ||
-               IsGIVisualizationMode(mode);
-    }
-
-    inline bool IsDebugOverlayMode(DebugMode mode)
-    {
-        for (DebugMode overlay : kDebugOverlayModes)
-        {
-            if (overlay == mode)
-                return true;
-        }
-        return false;
+               IsGIVisualizationMode(mode) ||
+               IsSSSRVisualizationMode(mode);
     }
 
     inline const char* GetViewportViewModeLabel(DebugMode mode)
@@ -180,6 +172,10 @@ namespace ElysiaRenderer
             return "Lighting Only";
         if (mode == DebugMode::Wireframe)
             return "Wireframe";
+        if (mode == DebugMode::Bloom)
+            return "Bloom";
+        if (IsSSSRVisualizationMode(mode))
+            return "SSSR";
         if (const char* label = ModeListLabel(kBufferVisualizationModes,
                                               sizeof(kBufferVisualizationModes) / sizeof(kBufferVisualizationModes[0]),
                                               mode))

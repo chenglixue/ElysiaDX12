@@ -179,6 +179,11 @@ namespace ElysiaRenderer
         m_pCommand->Dispatch(CeilDivide(width, group.x),
                              CeilDivide(height, group.y),
                              1);
+        if (m_pGPUTimer)
+        {
+            m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(),
+                                      (std::string("SSGI/") + passData.Name).c_str());
+        }
     }
 
     void SSGIPass::Render(ElysiaEngine::FrameContext& context)

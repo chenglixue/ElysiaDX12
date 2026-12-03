@@ -12,13 +12,26 @@ namespace ElysiaEngine
 {
     struct FrameContext
     {
-        UINT frameID;
-        UINT64 frameIndex;
+        UINT frameID = 0;
+        UINT64 frameIndex = 0;
         float deltaTime = 1.0f / 60.0f; // seconds
-        std::vector<ElysiaRenderer::RenderItem> renderList;
+        // Non-owning pointer to SceneManager::renderList (zero per-frame copy).
+        std::vector<ElysiaRenderer::RenderItem>* pRenderList = nullptr;
         std::function<void()> buildUI;
-        ElysiaRenderer::DX12Camera* pCamera;
-        ElysiaHelper::GPUTimestamps* pGPUTimer;
+        ElysiaRenderer::DX12Camera* pCamera = nullptr;
+        ElysiaHelper::GPUTimestamps* pGPUTimer = nullptr;
         RenderTexture* pResolveRT = nullptr;
+
+        std::vector<ElysiaRenderer::RenderItem>& GetRenderList() noexcept
+        {
+            static std::vector<ElysiaRenderer::RenderItem> s_empty;
+            return pRenderList ? *pRenderList : s_empty;
+        }
+
+        const std::vector<ElysiaRenderer::RenderItem>& GetRenderList() const noexcept
+        {
+            static const std::vector<ElysiaRenderer::RenderItem> s_empty;
+            return pRenderList ? *pRenderList : s_empty;
+        }
     };
 }

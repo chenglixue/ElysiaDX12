@@ -32,7 +32,7 @@ namespace ElysiaRenderer
         ConfigCache::Get().Apply();
     }
 
-    void SerializeUserData()
+    bool SerializeUserData(bool forceWrite)
     {
         // Scene load happens across several frames. Until root entities exist,
         // keep whatever Apply() restored so a mid-load save cannot wipe them.
@@ -146,6 +146,6 @@ namespace ElysiaRenderer
             }
         }
 
-        ConfigCache::Get().SaveDiff();
+        return ConfigCache::Get().SaveDiff(forceWrite);
     }
 }

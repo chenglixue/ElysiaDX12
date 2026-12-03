@@ -96,8 +96,6 @@ namespace ElysiaEngine
         bool m_bViewportImmersive = false;
         // Selection when Game View was entered. A later selection shows the widget.
         Entity* m_gameViewTrackedSelection = nullptr;
-        // Toolbar View Mode while a Render Settings overlay (GIProbe, Bloom, ...) is active.
-        ElysiaRenderer::DebugMode m_lastViewportViewMode = ElysiaRenderer::DebugMode::None;
 
         struct GizmoUndoEntry
         {
@@ -105,6 +103,17 @@ namespace ElysiaEngine
             Transform transform{};
         };
         std::vector<GizmoUndoEntry> m_gizmoUndoStack;
+
+        // UE5-style CPU/GPU frame timing snapshots (double-buffered across frames).
+        ElysiaHelper::CPUFrameTiming m_currCpuTiming{};
+        ElysiaHelper::CPUFrameTiming m_lastCpuTiming{};
+        ElysiaHelper::CPUFrameTiming m_smoothedCpuTiming{};
+        std::unordered_map<std::string, float> m_smoothedGpuPassUs{};
+        bool m_bHasSmoothedTiming = false;
+        float m_smoothedGpuTotalUs = 0.0f;
+        bool m_bTimingUseMilliseconds = true;
+        bool m_bTimingSmoothed = true;
+        bool m_bTimingSortByCost = true;
 
         void SetupDockSpace();
         // UE FSceneViewport::OnDrawViewport: recreate scene RTs + camera aspect
@@ -119,6 +128,8 @@ namespace ElysiaEngine
         void BuildUIInspector();
         void BuildMainMenuBar();
         void BuildUIRenderSetting();
+        // UE5 `stat unit` + CPU/GPU split profiler panel inside Render Settings.
+        void DrawTimingPanel();
         // UE row 2: Level Editor toolbar (Play / Stop). Full-width under the menu, never over the image.
         void DrawEditorToolbar();
         // UE SStatusBar: full-width row under the dock. Output Log is a drawer, not a docked tab.
@@ -132,6 +143,8 @@ namespace ElysiaEngine
         void PlaceBasicShape(ElysiaRenderer::BasicShapeType type);
         void StartPlay();
         void StopPlay();
+        // Persists material overrides and Saved/Config/Windows/Engine.ini (Ctrl+S / File->Save / Exit).
+        void SaveUserConfig(bool logResult = true);
 
         // Gizmo drawn on the viewport image. Transform tools sit in the viewport toolbar row.
         void DrawViewportGizmo(const ImVec2& imageOrigin, const ImVec2& imageSize);

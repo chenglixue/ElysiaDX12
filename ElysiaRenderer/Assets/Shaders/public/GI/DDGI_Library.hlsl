@@ -15,11 +15,13 @@ cbuffer PassConstant : register(b0, perPassSpace)
     float4 g_IrradianceTexSize;
     float4 g_DistanceTexSize;
     float4 g_RandomRotation;
+    float4 g_ProbeScrollOffsets;
+    float4 g_ProbeScrollDelta;
 
     UINT g_RayDataBufferIndex;
     UINT g_IrradianceTexIndex;
     UINT g_DistanceTexIndex;
-    UINT g_ProbeOffsetIndexTexIndex;
+    UINT g_CascadeDataBufferIndex;
 
     UINT g_RelocationLUTIndex;
     UINT g_ProbeStatesIndex;
@@ -53,10 +55,12 @@ UINT Elysia_DDGI_LoadeProbeState(UINT probeIndex)
 
 float3 SampleIrradianceTex(float3 positionWS, float3 rayDir)
 {
-    float3 gridCoord = GetGridCoord(positionWS, g_GridOrigin, g_GridSpacing);
-    int3 baseProbeCoords = floor(gridCoord);
-    int3 adjCoords = clamp(baseProbeCoords, 0, g_GridDimensions.xyz - 1);
-    uint2 atlasPos = uint2(adjCoords.x, adjCoords.y + adjCoords.z * g_GridDimensions.y);
+    float3 gridCoord = GetGridCoord(positionWS, g_GridOrigin.xyz, g_GridSpacing.xyz);
+    int3 baseProbeCoords = int3(floor(gridCoord));
+    int3 logicalCoords = clamp(baseProbeCoords, int3(0, 0, 0), int3(g_GridDimensions.xyz) - int3(1, 1, 1));
+    int3 scrollOffsets = int3(round(g_ProbeScrollOffsets.xyz));
+    int3 storageCoords = DDGIGetScrollingStorageCoord(logicalCoords, g_GridDimensions.xyz, scrollOffsets);
+    uint2 atlasPos = uint2(storageCoords.x, storageCoords.y + storageCoords.z * uint(g_GridDimensions.y));
 
     float2 uv = OctEncode(rayDir);
     uv = (uv * 0.5f + 0.5f) * (DDGI_PROBE_IRRADIANCE_NUM_TEXELS - 2.f) + 1.0f;
@@ -72,22 +76,34 @@ void GenerateRayMain()
     uint probeIndex = DispatchRaysIndex().x;
     uint rayIndex = DispatchRaysIndex().y;
     uint writeIndex = probeIndex * RAYS_PER_PROBE + rayIndex;
-    // UINT2 dimension = DispatchRaysDimensions().xy;
-    // uint3 gridIdx = GetProbeGridCoord(probeIndex, g_GridDimensions);
     UINT probeState = Elysia_DDGI_LoadeProbeState(probeIndex);
 
+    uint cascadeIndex = 0;
+    uint localProbeIndex = 0;
+    DDGIDecodeProbeIndex(probeIndex, cascadeIndex, localProbeIndex);
+    DDGICascadeData cascade = DDGILoadCascade(g_CascadeDataBufferIndex, cascadeIndex);
+
+    int3 scrollOffsets = int3(round(cascade.ScrollOffsets.xyz));
+    int3 scrollDelta = int3(round(cascade.ScrollDelta.xyz));
+    bool isScrolled = DDGIIsScrolledProbe(localProbeIndex, g_GridDimensions.xyz, scrollOffsets, scrollDelta);
+
+    // Newly scrolled-in leading-edge probes bypass 4-frame time slicing so they
+    // trace and converge immediately on the exact frame they enter the volume.
     [branch]
-    if (probeIndex % 4 != frameIndex % 4)
+    if (!isScrolled && (probeIndex % 4 != frameIndex % 4))
         return;
 
     [branch]
-    if (probeState == PROBE_STATE_INACTIVE && rayIndex >= RELOCATE_RAY_COUNT)
+    if (!isScrolled && probeState == PROBE_STATE_INACTIVE && rayIndex >= RELOCATE_RAY_COUNT)
         return;
 
-    Vector3 rayOrigin = GetProbeWorldPosition(probeIndex,
-                                              g_GridOrigin,
-                                              g_GridSpacing,
-                                              g_GridDimensions);
+    StructuredBuffer<float3> probeOffsetsBuffer = ResourceDescriptorHeap[g_ProbeOffsetsIndex];
+    float3 probeOffset = isScrolled ? float3(0.f, 0.f, 0.f) : probeOffsetsBuffer[probeIndex];
+    Vector3 rayOrigin = DDGIGetProbeWorldPosition(localProbeIndex,
+                                                  cascade.GridOrigin.xyz,
+                                                  cascade.GridSpacing.xyz,
+                                                  g_GridDimensions.xyz,
+                                                  scrollOffsets) + probeOffset;
 
     RayDesc rayDesc;
     rayDesc.Origin = rayOrigin;
@@ -135,37 +151,25 @@ void GenerateRayMain()
                                                  g_SceneTLAS,
                                                  GetMainLight(mainLight));
 
-    // indirect light
-    float3 indirectIrradiance = 0.f;
-    float blendWeight = DDGIGetVolumeBlendWeight(packRayData.Position,
-                                                 g_GridOrigin,
-                                                 g_GridSpacing,
-                                                 0,
-                                                 float4(0, 0, 0, 1));
-    if (blendWeight > 0.f)
-    {
-        float3 surfaceBias = DDGIGetSurfaceBias(packRayData.Normal,
-                                                rayDesc.Direction,
-                                                g_ProbeNormalBias,
-                                                g_ProbeViewBias);
-        indirectIrradiance += SampleDDGI(
-            packRayData.Position,
-            packRayData.Normal,
-            surfaceBias,
-            g_GridOrigin,
-            g_GridSpacing,
-            g_GridDimensions,
-            g_DDGIEncodingGamma,
-            g_IrradianceTexSize,
-            g_IrradianceTexIndex,
-            g_DistanceTexSize,
-            g_DistanceTexIndex,
-            g_ProbeOffsetsIndex,
-            g_ProbeStatesIndex,
-            WarpLinearSampler
-            );
-        indirectIrradiance *= blendWeight;
-    }
+    // indirect light (2-cascade multi-bounce + sky fallback beyond Cascade 1)
+    TextureCube<float4> skyboxTex = ResourceDescriptorHeap[g_SkyboxTexIndex];
+    float3 skyBounceFallback = skyboxTex.SampleLevel(g_WarpLinearSampler, packRayData.Normal.xyz, 4).rgb * PI * 0.35f;
+    float3 indirectIrradiance = SampleDDGICascades(packRayData.Position,
+                                                   packRayData.Normal.xyz,
+                                                   rayDesc.Direction,
+                                                   g_ProbeNormalBias,
+                                                   g_ProbeViewBias,
+                                                   g_GridDimensions.xyz,
+                                                   g_DDGIEncodingGamma,
+                                                   g_IrradianceTexSize,
+                                                   g_IrradianceTexIndex,
+                                                   g_DistanceTexSize,
+                                                   g_DistanceTexIndex,
+                                                   g_ProbeOffsetsIndex,
+                                                   g_ProbeStatesIndex,
+                                                   g_CascadeDataBufferIndex,
+                                                   ClampLinearSampler,
+                                                   skyBounceFallback);
 
     float maxAlbedo = 0.9f;
     indirectIrradiance = min(packRayData.Albedo.rgb, maxAlbedo) / PI * indirectIrradiance;

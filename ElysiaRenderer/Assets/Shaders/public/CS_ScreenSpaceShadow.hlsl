@@ -26,22 +26,33 @@ cbuffer PassConstant : register(b0, perPassSpace)
     float g_StaticBlendWeight;
     float g_DynamicBlendWeight;
     float g_MaxBlendWeight;
+    float g_ScatterRadius;
     float2 g_SobolSequence[64];
 }
 
 #include <private\ShadowCommon.hlsl>
 
 
-void SaveShadowMask(UINT2 writePos, float3 shadow)
+void SaveShadowMask(UINT2 writePos, float shadow)
 {
-    RWTexture2D<float3> ShadowMaskTex = ResourceDescriptorHeap[g_ShadowMaskTexIndex];
-    ShadowMaskTex[writePos].rgb = shadow;
+    RWTexture2D<float> ShadowMaskTex = ResourceDescriptorHeap[g_ShadowMaskTexIndex];
+    ShadowMaskTex[writePos] = shadow;
 }
 
 float LoadSceneRawDepth(UINT2 readPos)
 {
     float rawDepth = LoadTexture2D(OpaqueDepthIndex, readPos);
     return rawDepth;
+}
+
+[numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+void ClearShadowMask(uint3 GlobalID : SV_DispatchThreadID)
+{
+    UINT2 writePos = GlobalID.xy;
+    if (writePos.x >= g_ShadowMaskTexSize.x || writePos.y >= g_ShadowMaskTexSize.y)
+        return;
+
+    SaveShadowMask(writePos, 1.0f);
 }
 
 [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
@@ -66,6 +77,25 @@ void ScreenSpaceShadow(uint3 GlobalID : SV_DispatchThreadID)
                                        shadowMatrix,
                                        g_SobolSequence);
 
+    // Option 2: fold Preintegrated_Skin light-space thickness transmission directly into
+    // the single-channel R8_UNORM ShadowMaskRT so downstream lighting never touches raw
+    // shadow map descriptors or light-space matrices.
+    float packedMaterialFlags = SampleTexture2D(GBuffer0Index, screenUV, ClampPointSampler).a;
+    uint shadingModelID = DecodeMaterialFlags(packedMaterialFlags);
+    if (shadingModelID == Shading_Model_ID_Preintegrated_Skin && shadow < 1.0f)
+    {
+        float4 posLS = mul(float4(positionWS, 1.f), shadowMatrix);
+        posLS.xyz /= posLS.w;
+        float2 shadowUV = posLS.xy * float2(0.5f, -0.5f) + 0.5f;
+        if (all(shadowUV >= 0.f) && all(shadowUV <= 1.f) && posLS.z <= 1.f)
+        {
+            float castShadow = SampleTexture2D(ShadowTexIndex, shadowUV, ClampPointSampler).r;
+            float thicknessInLight = max(0.f, posLS.z - castShadow);
+            float transmissionAttenuation = saturate(exp(-thicknessInLight * g_ScatterRadius));
+            shadow = lerp(transmissionAttenuation, 1.f, shadow);
+        }
+    }
+
     SaveShadowMask(writePos, shadow);
 }
 
@@ -80,28 +110,29 @@ void ShadowTAA(uint3 GlobalID : SV_DispatchThreadID)
     float2 screenUV = ((float2)readPos + 0.5f) * g_ShadowMaskTexSize.zw;
     float2 closetUV = SampleClosestUV3x3(OpaqueDepthIndex, screenUV, g_ShadowMaskTexSize.zw);
 
-    float currShadow = SampleTexture2D(g_CurrTexIndex, screenUV, ClampLinearSampler).r;
+    RWTexture2D<float> currShadowTex = ResourceDescriptorHeap[g_CurrTexIndex];
+    float currShadow = currShadowTex[readPos];
 
     float2 velocity = Elysia_Sample_Velocity(closetUV);
     float2 preUV = screenUV - velocity;
     if (any(preUV < 0.f) || any(preUV > 1.f))
     {
-        Elysia_Save_TAA(g_CurrTexIndex, writePos, currShadow);
         return;
     }
 
-    float historyShadow = SampleTexture2D(g_HistoryTexIndex, preUV, ClampLinearSampler);
+    float historyShadow = SampleTexture2D(g_HistoryTexIndex, preUV, ClampLinearSampler).r;
 
     float m1 = 0.0f;
     float m2 = 0.0f;
+    int2 maxPos = int2(g_ShadowMaskTexSize.xy) - 1;
     [unroll]
     for (int x = -1; x <= 1; ++x)
     {
         [unroll]
         for (int y = -1; y <= 1; ++y)
         {
-            int2 pos = readPos + int2(x, y);
-            float neighbor = LoadTexture2D(g_CurrTexIndex, pos);
+            int2 pos = clamp(int2(readPos) + int2(x, y), int2(0, 0), maxPos);
+            float neighbor = currShadowTex[pos];
 
             m1 += neighbor;
             m2 += neighbor * neighbor;
@@ -120,5 +151,5 @@ void ShadowTAA(uint3 GlobalID : SV_DispatchThreadID)
     float blendWeight = CalcTAAWeight(g_StaticBlendWeight, g_DynamicBlendWeight, g_MaxBlendWeight, velocityFactor);
 
     float blendColor = lerp(currShadow, historyShadow, blendWeight);
-    Elysia_Save_TAA(g_CurrTexIndex, writePos, blendColor);
+    currShadowTex[writePos] = blendColor;
 }

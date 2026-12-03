@@ -102,4 +102,20 @@ namespace ElysiaHelper
         return {m_sbtBuffer->GetGPUVirtualAddress() + m_rayGenSectionSize + m_missSectionSize,
                 m_hitGroupSectionSize, m_hitGroupEntrySize};
     }
+
+    void SBTHelper::Clear()
+    {
+        m_rayGen.clear();
+        m_miss.clear();
+        m_hitGroup.clear();
+        m_sbtBuffer.Reset();
+
+        m_rayGenSectionSize = 0;
+        m_missSectionSize = 0;
+        m_hitGroupSectionSize = 0;
+
+        m_rayGenEntrySize = 0;
+        m_missEntrySize = 0;
+        m_hitGroupEntrySize = 0;
+    }
 }

@@ -197,6 +197,6 @@ namespace ElysiaRenderer
         m_pGPUTimer = context.pGPUTimer;
         DoVisualize();
         if (m_pGPUTimer)
-            m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "LocalExposureVisualize");
+            m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "Local Exposure Fusion/Visualize");
     }
 }

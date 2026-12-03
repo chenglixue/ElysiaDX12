@@ -53,8 +53,6 @@ namespace ElysiaEngine
     {
         ImGuiWindowClass MakeViewportWindowClass()
         {
-            // UE SLevelEditor viewport stack: HideTabWell, no split over the
-            // document, no independent Y splitter (only left/right neighbors).
             ImGuiWindowClass windowClass;
             windowClass.DockNodeFlagsOverrideSet =
                 ImGuiDockNodeFlags_AutoHideTabBar | ImGuiDockNodeFlags_NoDockingSplit |
@@ -62,7 +60,6 @@ namespace ElysiaEngine
             return windowClass;
         }
 
-        // UE LevelEditor_Layout_v1.8: bump when the default dock tree is incompatible.
         constexpr const char* kEditorDockSpace = "ElysiaLevelEditor_Layout_v1";
 
         void ApplyDefaultEditorDockLayout(ImGuiID dockspace_id, const ImVec2& dockSize)
@@ -143,6 +140,89 @@ namespace ElysiaEngine
         }
 
         constexpr size_t GizmoUndoStackLimit = 64;
+
+        void ResolveActiveViewMode(const UserData& userData,
+                                   const char*& outLabel,
+                                   ElysiaEditor::EditorIcon& outIcon)
+        {
+            using ElysiaEditor::EditorIcon;
+            const DebugMode mode = userData.debugMode;
+            const auto& ae = userData.autoExposureParameter;
+
+            outIcon = EditorIcon::Lit;
+            if (mode == DebugMode::None)
+            {
+                if (ae.visualizeLocalExposure)
+                {
+                    outLabel = "Local Exposure";
+                    outIcon = EditorIcon::BufferVisualization;
+                }
+                else if (ae.visualizeHDR)
+                {
+                    outLabel = "Visualize HDR";
+                    outIcon = EditorIcon::BufferVisualization;
+                }
+                else
+                {
+                    outLabel = "Lit";
+                    outIcon = EditorIcon::Lit;
+                }
+                return;
+            }
+
+            if (mode == DebugMode::Emission)
+            {
+                outLabel = "Unlit";
+                outIcon = EditorIcon::Unlit;
+                return;
+            }
+            if (mode == DebugMode::LightingOnly)
+            {
+                outLabel = "Lighting Only";
+                outIcon = EditorIcon::LightingOnly;
+                return;
+            }
+            if (mode == DebugMode::Wireframe)
+            {
+                outLabel = "Wireframe";
+                outIcon = EditorIcon::Count;
+                return;
+            }
+            if (mode == DebugMode::Bloom)
+            {
+                outLabel = "Bloom";
+                outIcon = EditorIcon::BufferVisualization;
+                return;
+            }
+            if (IsSSSRVisualizationMode(mode))
+            {
+                outIcon = EditorIcon::BufferVisualization;
+                switch (userData.sssrParameter.debugTarget)
+                {
+                case SSSRDebugTarget::HIZ:
+                    outLabel = "SSSR: HIZ";
+                    break;
+                case SSSRDebugTarget::TileClassify:
+                    outLabel = "SSSR: Tile Classify";
+                    break;
+                case SSSRDebugTarget::Intersection:
+                    outLabel = "SSSR: Intersection";
+                    break;
+                default:
+                    outLabel = "SSSR";
+                    break;
+                }
+                return;
+            }
+
+            outLabel = GetViewportViewModeLabel(mode);
+            if (IsBufferVisualizationMode(mode))
+                outIcon = EditorIcon::BufferVisualization;
+            else if (IsShadowVisualizationMode(mode))
+                outIcon = EditorIcon::VirtualShadowMap;
+            else if (IsGIVisualizationMode(mode))
+                outIcon = EditorIcon::Lumen;
+        }
     }
 
     ElysiaFrame::ElysiaFrame(std::wstring name)
@@ -225,10 +305,25 @@ namespace ElysiaEngine
         RenderTargetManager::GetInstance().Destory();
     }
 
+    void ElysiaFrame::SaveUserConfig(bool logResult)
+    {
+        const double t0 = ElysiaHelper::QueryTimeMicroseconds();
+        ModelManager::GetInstance().FlushMaterialEdits();
+        const bool wroteConfig = SerializeUserData(/*forceWrite=*/true);
+        m_currCpuTiming.configSerializeUs += static_cast<float>(ElysiaHelper::QueryTimeMicroseconds() - t0);
+        if (logResult)
+        {
+            if (wroteConfig)
+                ElysiaHelper::Log::Info("Config: Saved Engine.ini.");
+            else
+                ElysiaHelper::Log::Info("Config: Engine.ini unchanged, skipped disk write.");
+        }
+    }
+
     void ElysiaFrame::OnDestroy()
     {
         StopPlay();
-        ModelManager::GetInstance().FlushMaterialEdits();
+        SaveUserConfig(/*logResult=*/false);
         m_pDevice->WaitForIdle();
         ElysiaEditor::EditorIcons::Get().Shutdown();
         ElysiaEditor::ImGUI_Shutdown();
@@ -373,15 +468,28 @@ namespace ElysiaEngine
 
     void ElysiaFrame::OnRender()
     {
-        auto frameContext = BeginFrame();
-        m_pGraphicsContext->Reset();
-        // ImGUI_UpdateIO();
-        ImGUI_NewFrame();
+        m_currCpuTiming.ResetForFrame();
 
-        // Apply last frame's Viewport widget size before 3D, matching
-        // FSceneViewport::OnDrawViewport (resize then Draw).
-        if (!m_loadingScene)
-            SyncSceneViewportSize();
+        FrameContext frameContext{};
+        {
+            const double t0 = ElysiaHelper::QueryTimeMicroseconds();
+            frameContext = BeginFrame();
+            m_pGraphicsContext->Reset();
+            m_currCpuTiming.beginFrameWaitUs = static_cast<float>(ElysiaHelper::QueryTimeMicroseconds() - t0);
+            m_currCpuTiming.frameUs = static_cast<float>(m_deltaTime * 1000.0);
+        }
+
+        {
+            const double t0 = ElysiaHelper::QueryTimeMicroseconds();
+            // ImGUI_UpdateIO();
+            ImGUI_NewFrame();
+
+            // Apply last frame's Viewport widget size before 3D, matching
+            // FSceneViewport::OnDrawViewport (resize then Draw).
+            if (!m_loadingScene)
+                SyncSceneViewportSize();
+            m_currCpuTiming.imguiNewFrameUs = static_cast<float>(ElysiaHelper::QueryTimeMicroseconds() - t0);
+        }
 
         if (m_loadingScene)
         {
@@ -402,7 +510,12 @@ namespace ElysiaEngine
 
         if (!m_loadingScene)
         {
-            frameContext.renderList = SceneManager::GetInstance().renderList;
+            {
+                const double t0 = ElysiaHelper::QueryTimeMicroseconds();
+                frameContext.pRenderList = &SceneManager::GetInstance().renderList;
+                m_currCpuTiming.sceneCopyUs = static_cast<float>(ElysiaHelper::QueryTimeMicroseconds() - t0);
+            }
+
             static bool firstInit = true;
             if (firstInit)
             {
@@ -418,17 +531,103 @@ namespace ElysiaEngine
                 };
             }
 
-            OnUpdate();
-            BufferManager::GetInstance().Update(frameContext);
+            {
+                const double t0 = ElysiaHelper::QueryTimeMicroseconds();
+                OnUpdate();
+                BufferManager::GetInstance().Update(frameContext);
+                m_currCpuTiming.gameUpdateUs = static_cast<float>(ElysiaHelper::QueryTimeMicroseconds() - t0);
+            }
         }
 
         frameContext.pCamera = CameraManager::GetInstance().GetMainCamera();
-        m_pRenderer->OnRender(frameContext);
+        m_pRenderer->OnRender(frameContext, &m_currCpuTiming);
 
-        m_pDevice->SubmitContextWork(*m_pGraphicsContext);
+        {
+            const double t0 = ElysiaHelper::QueryTimeMicroseconds();
+            m_pDevice->SubmitContextWork(*m_pGraphicsContext);
+            m_currCpuTiming.submitCmdListUs = static_cast<float>(ElysiaHelper::QueryTimeMicroseconds() - t0);
+        }
 
-        EndFrame();
-        Present();
+        {
+            const double t0 = ElysiaHelper::QueryTimeMicroseconds();
+            EndFrame();
+            Present();
+            m_currCpuTiming.endFramePresentUs = static_cast<float>(ElysiaHelper::QueryTimeMicroseconds() - t0);
+        }
+
+        // Snapshot completed CPU frame timing and update UE5-style EMA smoothing.
+        m_lastCpuTiming = m_currCpuTiming;
+        const float rawGpuTotalUs = m_pRenderer->GetTotalGPUTimeUs();
+        if (!m_bHasSmoothedTiming)
+        {
+            m_smoothedCpuTiming = m_lastCpuTiming;
+            m_smoothedGpuTotalUs = rawGpuTotalUs;
+            m_smoothedGpuPassUs.clear();
+            for (const auto& ts : m_pRenderer->GetTimingValues())
+            {
+                if (ts.m_label == "Total GPU Time")
+                    continue;
+                m_smoothedGpuPassUs[ts.m_label] += ts.m_microseconds;
+            }
+            m_bHasSmoothedTiming = true;
+        }
+        else
+        {
+            constexpr float kAlpha = 0.10f;
+            auto smooth = [&](float& dst, float src)
+            {
+                dst += (src - dst) * kAlpha;
+            };
+            smooth(m_smoothedCpuTiming.frameUs, m_lastCpuTiming.frameUs);
+            smooth(m_smoothedCpuTiming.beginFrameWaitUs, m_lastCpuTiming.beginFrameWaitUs);
+            smooth(m_smoothedCpuTiming.endFramePresentUs, m_lastCpuTiming.endFramePresentUs);
+            smooth(m_smoothedCpuTiming.imguiNewFrameUs, m_lastCpuTiming.imguiNewFrameUs);
+            smooth(m_smoothedCpuTiming.sceneCopyUs, m_lastCpuTiming.sceneCopyUs);
+            smooth(m_smoothedCpuTiming.gameUpdateUs, m_lastCpuTiming.gameUpdateUs);
+            smooth(m_smoothedCpuTiming.lightUpdateUs, m_lastCpuTiming.lightUpdateUs);
+            smooth(m_smoothedCpuTiming.configSerializeUs, m_lastCpuTiming.configSerializeUs);
+            smooth(m_smoothedCpuTiming.updateConstBufUs, m_lastCpuTiming.updateConstBufUs);
+            smooth(m_smoothedCpuTiming.gpuTimerReadbackUs, m_lastCpuTiming.gpuTimerReadbackUs);
+            smooth(m_smoothedCpuTiming.recordPassesTotalUs, m_lastCpuTiming.recordPassesTotalUs);
+            smooth(m_smoothedCpuTiming.submitCmdListUs, m_lastCpuTiming.submitCmdListUs);
+
+            if (m_smoothedCpuTiming.passRecordUs.size() != m_lastCpuTiming.passRecordUs.size())
+            {
+                m_smoothedCpuTiming.passRecordUs = m_lastCpuTiming.passRecordUs;
+            }
+            else
+            {
+                for (size_t i = 0; i < m_lastCpuTiming.passRecordUs.size(); ++i)
+                {
+                    if (m_smoothedCpuTiming.passRecordUs[i].m_label == m_lastCpuTiming.passRecordUs[i].m_label)
+                    {
+                        smooth(m_smoothedCpuTiming.passRecordUs[i].m_microseconds,
+                               m_lastCpuTiming.passRecordUs[i].m_microseconds);
+                    }
+                    else
+                    {
+                        m_smoothedCpuTiming.passRecordUs[i] = m_lastCpuTiming.passRecordUs[i];
+                    }
+                }
+            }
+
+            smooth(m_smoothedGpuTotalUs, rawGpuTotalUs);
+            std::unordered_map<std::string, float> frameGpuPassSums;
+            for (const auto& ts : m_pRenderer->GetTimingValues())
+            {
+                if (ts.m_label == "Total GPU Time")
+                    continue;
+                frameGpuPassSums[ts.m_label] += ts.m_microseconds;
+            }
+            for (const auto& kv : frameGpuPassSums)
+            {
+                auto it = m_smoothedGpuPassUs.find(kv.first);
+                if (it == m_smoothedGpuPassUs.end())
+                    m_smoothedGpuPassUs.emplace(kv.first, kv.second);
+                else
+                    smooth(it->second, kv.second);
+            }
+        }
     }
 
     void ElysiaFrame::OnUpdate()
@@ -478,6 +677,14 @@ namespace ElysiaEngine
         const float sensitivity = 0.002f;
         const bool bPlaying = SceneManager::GetInstance().IsPlaying();
         const bool bPopupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+
+        // UE Ctrl+S: explicit save of scene/editor config & material edits.
+        if (!io.WantTextInput && !bPopupOpen &&
+            io.KeyCtrl && !io.KeyAlt && !io.KeyShift &&
+            ImGui::IsKeyPressed(ImGuiKey_S, false))
+        {
+            SaveUserConfig(/*logResult=*/true);
+        }
 
         // UE FEditorViewportCommands::FocusViewportToSelection: F, no Ctrl/Shift.
         // Alt+F is allowed so "hold Alt, F, keep Alt, drag" works.
@@ -539,7 +746,7 @@ namespace ElysiaEngine
         }
 
         const bool bLook = !m_bOrbiting && !io.KeyAlt && ImGui::IsMouseDown(ImGuiMouseButton_Right);
-        const bool bMove = !m_bOrbiting && !io.KeyAlt &&
+        const bool bMove = !m_bOrbiting && !io.KeyAlt && !io.KeyCtrl &&
                            (bLook || (bPlaying && m_bViewportHovered && !io.WantTextInput));
         const bool bMouseHeld =
             ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
@@ -1086,6 +1293,15 @@ namespace ElysiaEngine
     {
         if (ImGui::BeginMainMenuBar())
         {
+            if (ImGui::BeginMenu("File"))
+            {
+                if (ImGui::MenuItem("Save Config", "Ctrl+S"))
+                {
+                    SaveUserConfig(/*logResult=*/true);
+                }
+                ImGui::EndMenu();
+            }
+
             if (ImGui::BeginMenu("Bake"))
             {
                 if (ImGui::MenuItem("Pre-integrate SSS LUT"))
@@ -1152,93 +1368,112 @@ namespace ElysiaEngine
 
         ImGui::Checkbox("Enable HIZ", &pUserData.EnableHIZ);
         ImGui::Text("GBuffer Render Count: %u", GBufferPass::m_renderCount);
-        if (ImGui::CollapsingHeader("Debug"))
+
+        if (ImGui::CollapsingHeader("Shadow"))
         {
-            // Viewport Lit / Unlit / Buffer Visualization live on the viewport
-            // toolbar (UE CreateViewModesSubmenu). This combo is only the extra
-            // overlays that have no View Mode equivalent.
+            auto describeShadowMethod = [](ShadowMethod method) -> const char*
             {
-                const bool overlayOn = IsDebugOverlayMode(pUserData.debugMode);
-                const char* overlayPreview = "Off";
-                std::string overlayName;
-                if (overlayOn)
+                switch (method)
                 {
-                    overlayName = std::string(magic_enum::enum_name(pUserData.debugMode));
-                    overlayPreview = overlayName.c_str();
+                case ShadowMethod::ClassicShadowMap:
+                    return "Single-map directional shadow map with screen-space PCF projection.";
+                case ShadowMethod::VirtualShadowMap:
+                    return "Virtual Shadow Maps: paged clipmap shadow maps (UE5-style).";
+                default:
+                    return nullptr;
                 }
-                if (ImGui::BeginCombo("Debug Overlay", overlayPreview))
-                {
-                    if (ImGui::Selectable("Off", !overlayOn))
-                    {
-                        if (pUserData.debugMode == DebugMode::SSSR)
-                            pUserData.sssrParameter.debugTarget = SSSRDebugTarget::None;
-                        pUserData.debugMode = m_lastViewportViewMode;
-                    }
-                    for (DebugMode overlay : kDebugOverlayModes)
-                    {
-                        const std::string name(magic_enum::enum_name(overlay));
-                        if (ImGui::Selectable(name.c_str(), pUserData.debugMode == overlay))
-                        {
-                            pUserData.debugMode = overlay;
-                            // Nested target defaults to HIZ when enabling from the overlay.
-                            if (overlay == DebugMode::SSSR &&
-                                pUserData.sssrParameter.debugTarget == SSSRDebugTarget::None)
-                                pUserData.sssrParameter.debugTarget = SSSRDebugTarget::HIZ;
-                        }
-                    }
-                    ImGui::EndCombo();
-                }
-            }
-            ImGui::Checkbox("Show Shadow Frustum", &m_bShowShadowFrustum);
+            };
+            ElysiaRenderer::EnumCombo("Shadow Method",
+                                      &pUserData.shadowParameter.shadowMethod,
+                                      describeShadowMethod);
 
-            if (pUserData.debugMode == DebugMode::AO)
+            if (pUserData.shadowParameter.shadowMethod == ShadowMethod::VirtualShadowMap)
             {
-                ElysiaRenderer::EnumCombo("AO Debug", &pUserData.aoParameter.debugTarget);
-                ImGui::SliderInt("mipmap level",
-                                 &pUserData.mipmapLevel,
-                                 0,
-                                 5);
-            }
-            if (pUserData.debugMode == DebugMode::AABB || pUserData.debugMode == DebugMode::GIProbe)
-            {
-                ImGui::SliderInt("Instance GI",
-                                 &pUserData.instanceID,
-                                 0,
-                                 102);
-            }
-            if (pUserData.debugMode == DebugMode::GIProbe)
-            {
-                ImGui::Checkbox("Enable Line", &pUserData.GIParameter.enableLine);
-                ImGui::SliderFloat("Line Thicness", &pUserData.GIParameter.lineWidth, 0.f, 5.f);
-                ImGui::Checkbox("Hide Inactive Probe", &pUserData.GIParameter.bHideInactiveProbe);
-            }
-            if (pUserData.debugMode == DebugMode::Bloom)
-            {
-                ElysiaRenderer::EnumCombo("Bloom Mode", &pUserData.bloomParameter.debugMode);
-                ImGui::SliderInt("Bloom  Mipmap Level", &pUserData.bloomParameter.mipmap, 0, 5);
+                auto& vsm = pUserData.vsmParameter;
+                ImGui::Separator();
+                ImGui::SliderInt("Clipmap Count",
+                                 &vsm.clipmapCount,
+                                 static_cast<int>(kVSMMinClipmapCount),
+                                 static_cast<int>(kVSMMaxClipmapCount));
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip(
+                        "Number of concentric clipmap levels (UE Clipmap FirstLevel..LastLevel).\n"
+                        "Each extra level doubles the coverage radius.");
+                }
+                vsm.clipmapCount = static_cast<int>(ClampVSMClipmapCount(vsm.clipmapCount));
 
-            }
-            if (pUserData.debugMode == DebugMode::SSSR)
-            {
-                auto& sssrOverlay = pUserData.sssrParameter;
-                if (ElysiaRenderer::EnumCombo("SSSR Debug Target",
-                                              &sssrOverlay.debugTarget,
-                                              &ElysiaRenderer::GetSSSRDebugTargetDescription))
+                auto describeVirtualDim = [](VSMVirtualPageDim dim) -> const char*
                 {
-                    if (sssrOverlay.debugTarget == SSSRDebugTarget::None)
-                        pUserData.debugMode = m_lastViewportViewMode;
-                }
-                if (sssrOverlay.debugTarget == SSSRDebugTarget::HIZ)
+                    switch (dim)
+                    {
+                    case VSMVirtualPageDim::Pages32_4K:
+                        return "32x32 pages per clipmap = 4096x4096 virtual resolution (recommended before GPU culling).";
+                    case VSMVirtualPageDim::Pages64_8K:
+                        return "64x64 pages per clipmap = 8192x8192 virtual resolution.";
+                    case VSMVirtualPageDim::Pages128_16K:
+                        return "128x128 pages per clipmap = 16384x16384 virtual resolution (UE5 default).";
+                    default:
+                        return nullptr;
+                    }
+                };
+                ElysiaRenderer::EnumCombo("Virtual Page Dim", &vsm.virtualPageDim, describeVirtualDim);
+
+                auto describePhysicalPool = [](VSMPhysicalPoolPreset preset) -> const char*
                 {
-                    ImGui::SliderInt("HIZ Mip", &sssrOverlay.debugMip, 0, 12);
-                    ImGui::Checkbox("Validate Against Parent", &sssrOverlay.debugValidate);
-                }
-                else if (sssrOverlay.debugTarget == SSSRDebugTarget::TileClassify)
+                    switch (preset)
+                    {
+                    case VSMPhysicalPoolPreset::Pool256_2K:
+                        return "16x16 = 256 physical pages (2048x2048 R32_UINT, 16 MB).";
+                    case VSMPhysicalPoolPreset::Pool1024_4K:
+                        return "32x32 = 1024 physical pages (4096x4096 R32_UINT, 64 MB).";
+                    case VSMPhysicalPoolPreset::Pool4096_8K:
+                        return "64x64 = 4096 physical pages (8192x8192 R32_UINT, 256 MB).";
+                    default:
+                        return nullptr;
+                    }
+                };
+                ElysiaRenderer::EnumCombo("Physical Page Pool", &vsm.physicalPool, describePhysicalPool);
+
+                ImGui::SliderFloat("First Level Radius (m)", &vsm.firstLevelRadius, 1.0f, 32.0f, "%.1f m");
+                if (ImGui::IsItemHovered())
                 {
-                    ElysiaRenderer::EnumCombo("Tile Classify View",
-                                              &sssrOverlay.tileClassifyDebugView,
-                                              &ElysiaRenderer::GetSSSRTileClassifyDebugViewDescription);
+                    ImGui::SetTooltip(
+                        "World-space half-extent of clipmap level 0 (UE Clipmap.FirstLevel).\n"
+                        "Level k covers radius = FirstLevelRadius * 2^k.");
                 }
+                ImGui::SliderFloat("Resolution LOD Bias", &vsm.resolutionLodBias, -2.0f, 2.0f, "%.2f");
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip(
+                        "UE r.Shadow.Virtual.ResolutionLodBiasDirectional.\n"
+                        "Negative = sharper (more physical pages); positive = coarser (fewer pages).");
+                }
+                ImGui::SliderFloat("Normal Bias (texels)", &vsm.normalBiasTexels, 0.0f, 8.0f, "%.2f");
+                ImGui::SliderFloat("Min Z Half Range (m)", &vsm.minZHalfRange, 50.0f, 1000.0f, "%.0f m");
+
+                const UINT clipCount = ClampVSMClipmapCount(vsm.clipmapCount);
+                const UINT dimPages = GetVSMDimPages(vsm.virtualPageDim);
+                const UINT poolPagesX = GetVSMPhysicalPoolPagesPerAxis(vsm.physicalPool);
+                const UINT maxPhysPages = poolPagesX * poolPagesX;
+                const UINT poolRes = poolPagesX * kVSMPageSize;
+                const float maxRadius = vsm.firstLevelRadius * static_cast<float>(1u << (clipCount - 1u));
+                const float pageTablesMB =
+                    static_cast<float>(2ull * dimPages * (dimPages * clipCount) * sizeof(UINT)) / (1024.0f * 1024.0f);
+                const float poolMB =
+                    static_cast<float>(static_cast<UINT64>(poolRes) * poolRes * sizeof(UINT)) / (1024.0f * 1024.0f);
+                ImGui::TextDisabled("Coverage: %.1fm .. %.1fm | Virtual: %ux%u",
+                                    vsm.firstLevelRadius,
+                                    maxRadius,
+                                    dimPages * kVSMPageSize,
+                                    dimPages * kVSMPageSize);
+                ImGui::TextDisabled("PageTable: %ux%u | Pool: %ux%u (%u pages, %.1f MB)",
+                                    dimPages,
+                                    dimPages * clipCount,
+                                    poolRes,
+                                    poolRes,
+                                    maxPhysPages,
+                                    pageTablesMB + poolMB);
             }
         }
 
@@ -1267,9 +1502,42 @@ namespace ElysiaEngine
                                (float*)&pUserData.GIParameter.probeBrightnessThreshold,
                                1.f,
                                5.f);
-            ImGui::DragFloat3("GI Probe Group Origin",
-                              (float*)&pUserData.GIParameter.probeGroupOrigin,
-                              0.1f);
+            ImGui::Checkbox("GI Follow Camera (Scrolling)", &pUserData.GIParameter.followCamera);
+            ImGui::DragFloat3("GI Near Spacing (m)",
+                              (float*)&pUserData.GIParameter.probeSpacing,
+                              0.05f,
+                              0.5f,
+                              8.0f,
+                              "%.2f");
+            ImGui::SliderFloat("GI Far Cascade Scale",
+                               &pUserData.GIParameter.farCascadeScale,
+                               2.0f,
+                               5.0f,
+                               "%.1fx");
+            if (!pUserData.GIParameter.followCamera)
+            {
+                ImGui::DragFloat3("GI Probe Group Origin",
+                                  (float*)&pUserData.GIParameter.probeGroupOrigin,
+                                  0.1f);
+            }
+            else
+            {
+                const Vector3 nearSpan(
+                    (GIPass::Grid_Dimensions.x - 1) * GIPass::m_cascades[0].GridSpacing.x,
+                    (GIPass::Grid_Dimensions.y - 1) * GIPass::m_cascades[0].GridSpacing.y,
+                    (GIPass::Grid_Dimensions.z - 1) * GIPass::m_cascades[0].GridSpacing.z);
+                const Vector3 farSpan(
+                    (GIPass::Grid_Dimensions.x - 1) * GIPass::m_cascades[1].GridSpacing.x,
+                    (GIPass::Grid_Dimensions.y - 1) * GIPass::m_cascades[1].GridSpacing.y,
+                    (GIPass::Grid_Dimensions.z - 1) * GIPass::m_cascades[1].GridSpacing.z);
+                ImGui::TextDisabled("Near: %.0fx%.0fx%.0fm | Far: %.0fx%.0fx%.0fm",
+                                    nearSpan.x,
+                                    nearSpan.y,
+                                    nearSpan.z,
+                                    farSpan.x,
+                                    farSpan.y,
+                                    farSpan.z);
+            }
         }
 
         if (ImGui::CollapsingHeader("Postprocess"))
@@ -1421,16 +1689,6 @@ namespace ElysiaEngine
                 ImGui::SliderFloat("Speed Up", &ae.speedUp, 0.02f, 20.0f);
                 ImGui::SliderFloat("Speed Down", &ae.speedDown, 0.02f, 20.0f);
                 ImGui::SliderFloat("Exponential Transition Distance", &ae.exponentialTransitionDistance, 0.0f, 8.0f);
-                ImGui::Separator();
-                ImGui::Checkbox("Visualize HDR (Eye Adaptation)", &ae.visualizeHDR);
-                ElysiaRenderer::EnumCombo("Visualize Debug Type", &ae.visualizeDebugType);
-                if (ae.visualizeDebugType == AutoExposureVisualizeDebugType::Luminance)
-                {
-                    ImGui::SliderFloat("Visualize Luminance Scale",
-                                       &ae.visualizeLuminanceScale,
-                                       0.01f,
-                                       16.0f);
-                }
             }
 
             if (ImGui::CollapsingHeader("Local Exposure"))
@@ -1439,61 +1697,6 @@ namespace ElysiaEngine
                 ImGui::Checkbox("Enable Fusion", &ae.fusionEnable);
                 ImGui::SliderFloat("Highlight Contrast", &ae.fusionHighlightContrast, 0.0f, 2.0f);
                 ImGui::SliderFloat("Shadow Contrast", &ae.fusionShadowContrast, 0.0f, 4.0f);
-                ImGui::Separator();
-                ImGui::Checkbox("Visualize Local Exposure", &ae.visualizeLocalExposure);
-                if (ImGui::IsItemHovered())
-                {
-                    ImGui::SetTooltip(
-                        "UE Show -> Visualize -> Local Exposure. "
-                        "While on, fusion is applied so the view matches the buffers.");
-                }
-
-                ae.localExposureVisualizationMode =
-                    SanitizeLocalExposureVisualizationMode(ae.localExposureVisualizationMode);
-                const char* preview = GetLocalExposureVisualizationLabel(ae.localExposureVisualizationMode);
-                if (ImGui::BeginCombo("Visualization Mode", preview))
-                {
-                    for (const LocalExposureVisualizationEntry& entry : kLocalExposureVisualizationModes)
-                    {
-                        const bool selected = ae.localExposureVisualizationMode == entry.mode;
-                        if (ImGui::Selectable(entry.label, selected))
-                            ae.localExposureVisualizationMode = entry.mode;
-                        if (selected)
-                            ImGui::SetItemDefaultFocus();
-                    }
-                    ImGui::EndCombo();
-                }
-                if (ImGui::IsItemHovered())
-                {
-                    ImGui::SetTooltip(
-                        "r.LocalExposure.VisualizationMode. "
-                        "Bilateral modes 3-5 are not available.");
-                }
-
-                const bool showThresholds =
-                    ae.localExposureVisualizationMode == LocalExposureVisualizationMode::Overview ||
-                    ae.localExposureVisualizationMode == LocalExposureVisualizationMode::Thresholds;
-                if (ae.visualizeLocalExposure && showThresholds)
-                {
-                    ImGui::SliderFloat("Highlight Threshold",
-                                       &ae.localExposureHighlightThreshold,
-                                       0.0f,
-                                       4.0f);
-                    if (ImGui::IsItemHovered())
-                    {
-                        ImGui::SetTooltip(
-                            "Log2 stops from middle grey. 0 stripes every pixel brighter than that.");
-                    }
-                    ImGui::SliderFloat("Shadow Threshold",
-                                       &ae.localExposureShadowThreshold,
-                                       0.0f,
-                                       4.0f);
-                    if (ImGui::IsItemHovered())
-                    {
-                        ImGui::SetTooltip(
-                            "Log2 stops from middle grey. 0 stripes every pixel darker than that.");
-                    }
-                }
             }
 
             if (ImGui::CollapsingHeader("SSGI"))
@@ -1539,48 +1742,6 @@ namespace ElysiaEngine
                 int maxAccumulatedSamples = static_cast<int>(sssr.maxAccumulatedSamples);
                 if (ImGui::SliderInt("Max Accumulated Samples", &maxAccumulatedSamples, 1, 64))
                     sssr.maxAccumulatedSamples = ClampSSSRMaxAccumulatedSamples(maxAccumulatedSamples);
-
-                // Legacy SSSRHIZ / SSSRTileClassify → SSSR + debugTarget.
-                ElysiaRenderer::NormalizeSSSRDebugMode(pUserData.debugMode, sssr);
-
-                if (ElysiaRenderer::EnumCombo("Debug Target",
-                                              &sssr.debugTarget,
-                                              &ElysiaRenderer::GetSSSRDebugTargetDescription))
-                {
-                    if (sssr.debugTarget == SSSRDebugTarget::None)
-                    {
-                        if (pUserData.debugMode == DebugMode::SSSR ||
-                            pUserData.debugMode == DebugMode::SSSRHIZ ||
-                            pUserData.debugMode == DebugMode::SSSRTileClassify)
-                            pUserData.debugMode = m_lastViewportViewMode;
-                    }
-                    else
-                    {
-                        pUserData.debugMode = DebugMode::SSSR;
-                    }
-                }
-
-                // Keep mode consistent with None (e.g. after ini load of SSSR + None).
-                if (sssr.debugTarget == SSSRDebugTarget::None &&
-                    pUserData.debugMode == DebugMode::SSSR)
-                {
-                    pUserData.debugMode = m_lastViewportViewMode;
-                }
-
-                if (sssr.debugTarget == SSSRDebugTarget::HIZ)
-                {
-                    ImGui::SliderInt("HIZ Mip", &sssr.debugMip, 0, 12);
-                    ImGui::Checkbox("Validate Against Parent", &sssr.debugValidate);
-                    ImGui::TextDisabled("Off: raw device depth of this mip.");
-                    ImGui::TextDisabled(
-                        "On: green matches. Red is farther than the parent 2x2 min. Blue is closer. Magenta means this mip does not exist.");
-                }
-                else if (sssr.debugTarget == SSSRDebugTarget::TileClassify)
-                {
-                    ElysiaRenderer::EnumCombo("Tile Classify View",
-                                              &sssr.tileClassifyDebugView,
-                                              &ElysiaRenderer::GetSSSRTileClassifyDebugViewDescription);
-                }
             }
 
             if (ImGui::CollapsingHeader("AO"))
@@ -1646,63 +1807,369 @@ namespace ElysiaEngine
 
         if (ImGui::CollapsingHeader("Timing"))
         {
-            if (ImGui::BeginTable("TimingTable", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg))
+            DrawTimingPanel();
+        }
+        ImGui::End();
+    }
+
+    void ElysiaFrame::DrawTimingPanel()
+    {
+        const auto& cpu = m_bTimingSmoothed ? m_smoothedCpuTiming : m_lastCpuTiming;
+        const float gpuTotalUs = m_bTimingSmoothed ? m_smoothedGpuTotalUs : m_pRenderer->GetTotalGPUTimeUs();
+
+        const float frameUs = std::max(cpu.frameUs, 1.0f);
+        const float frameMs = frameUs * 0.001f;
+        const float fps = 1000.0f / std::max(frameMs, 0.001f);
+        const float gameUs = cpu.GetGameTotalUs();
+        const float drawUs = cpu.GetDrawTotalUs();
+        const float activeCpuUs = cpu.GetActiveCPUTotalUs();
+        const float waitPresentUs = cpu.GetWaitAndPresentTotalUs();
+
+        const char* unitLabel = m_bTimingUseMilliseconds ? "ms" : "us";
+        auto formatTime = [&](char* buf, size_t bufSize, float us)
+        {
+            if (m_bTimingUseMilliseconds)
+                snprintf(buf, bufSize, "%.2f ms", us * 0.001f);
+            else
+                snprintf(buf, bufSize, "%.1f us", us);
+        };
+
+        auto unitStatColor = [](float us, float warnUs, float critUs) -> ImVec4
+        {
+            if (us >= critUs)
+                return ImVec4(1.00f, 0.38f, 0.38f, 1.0f);
+            if (us >= warnUs)
+                return ImVec4(1.00f, 0.82f, 0.35f, 1.0f);
+            return ImVec4(0.45f, 0.90f, 0.50f, 1.0f);
+        };
+
+        auto scopeColor = [](float us) -> ImVec4
+        {
+            if (us >= 2000.0f)
+                return ImVec4(1.00f, 0.40f, 0.40f, 1.0f);
+            if (us >= 500.0f)
+                return ImVec4(1.00f, 0.82f, 0.38f, 1.0f);
+            return ImVec4(0.92f, 0.92f, 0.92f, 1.0f);
+        };
+
+        // Determine primary frame bottleneck (UE5 `stat unit` style).
+        const char* boundTag = "Balanced";
+        ImVec4 boundColor(0.55f, 0.85f, 0.55f, 1.0f);
+        if (activeCpuUs >= gpuTotalUs * 1.10f && activeCpuUs >= waitPresentUs)
+        {
+            boundTag = (drawUs >= gameUs) ? "CPU Bound (Draw)" : "CPU Bound (Game)";
+            boundColor = ImVec4(1.00f, 0.48f, 0.38f, 1.0f);
+        }
+        else if (gpuTotalUs >= activeCpuUs * 1.10f && gpuTotalUs >= waitPresentUs)
+        {
+            boundTag = "GPU Bound";
+            boundColor = ImVec4(0.42f, 0.78f, 1.00f, 1.0f);
+        }
+        else if (waitPresentUs > activeCpuUs && waitPresentUs > gpuTotalUs)
+        {
+            boundTag = "Wait / VSync";
+            boundColor = ImVec4(0.95f, 0.82f, 0.40f, 1.0f);
+        }
+
+        // ---- 1. UE5 `stat unit` Overview ----
+        ImGui::TextColored(unitStatColor(frameUs, 8333.0f, 16667.0f),
+                           "%.1f FPS  (%.2f ms)",
+                           fps,
+                           frameMs);
+        ImGui::SameLine();
+        ImGui::TextColored(boundColor, "[%s]", boundTag);
+
+        const ImGuiTableFlags unitFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                          ImGuiTableFlags_SizingStretchProp;
+        if (ImGui::BeginTable("UE5StatUnitTable", 3, unitFlags))
+        {
+            ImGui::TableSetupColumn("Stat Unit", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+            ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 76.0f);
+            ImGui::TableSetupColumn("Role", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+            ImGui::TableHeadersRow();
+
+            auto drawUnitRow = [&](const char* name, float us, float warnUs, float critUs, const char* role)
             {
-                ImGui::TableSetupColumn("Pass / Category");
-                ImGui::TableSetupColumn("Time (us)", ImGuiTableColumnFlags_WidthFixed, 100.0f);
+                char tbuf[32];
+                formatTime(tbuf, sizeof(tbuf), us);
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(name);
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextColored(unitStatColor(us, warnUs, critUs), "%s", tbuf);
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextDisabled("%s", role);
+            };
+
+            drawUnitRow("Frame", frameUs, 8333.0f, 16667.0f, "Total frame");
+            drawUnitRow("Game", gameUs, 4000.0f, 8333.0f, "Input / Scene / UI prep");
+            drawUnitRow("Draw", drawUs, 4000.0f, 8333.0f, "Prepare + Record + Submit");
+            drawUnitRow("GPU", gpuTotalUs, 6000.0f, 12000.0f, "GPU render passes");
+            drawUnitRow("Wait / Present", waitPresentUs, 4000.0f, 10000.0f, "Fence + SwapChain");
+
+            ImGui::EndTable();
+        }
+
+        // Compact display controls
+        ImGui::Checkbox("Avg", &m_bTimingSmoothed);
+        ImGui::SameLine();
+        ImGui::Checkbox("Sort", &m_bTimingSortByCost);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(m_bTimingUseMilliseconds ? "Unit: ms" : "Unit: us"))
+        {
+            m_bTimingUseMilliseconds = !m_bTimingUseMilliseconds;
+        }
+
+        ImGui::Separator();
+
+        // ---- 2. CPU Timing Breakdown (UE5 Game / Draw / RHI style) ----
+        char cpuHeader[96];
+        char activeBuf[32], waitBuf[32];
+        formatTime(activeBuf, sizeof(activeBuf), activeCpuUs);
+        formatTime(waitBuf, sizeof(waitBuf), waitPresentUs);
+        snprintf(cpuHeader,
+                 sizeof(cpuHeader),
+                 "CPU Timing  (Active: %s  |  Wait: %s)###CPUTimingSection",
+                 activeBuf,
+                 waitBuf);
+
+        if (ImGui::TreeNodeEx(cpuHeader, ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanFullWidth))
+        {
+            const ImGuiTableFlags tblFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                             ImGuiTableFlags_SizingStretchProp;
+            if (ImGui::BeginTable("CPUTimingTable", 3, tblFlags))
+            {
+                char colTime[32];
+                snprintf(colTime, sizeof(colTime), "Time (%s)", unitLabel);
+                ImGui::TableSetupColumn("CPU Scope", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn(colTime, ImGuiTableColumnFlags_WidthFixed, 76.0f);
+                ImGui::TableSetupColumn("% Frame", ImGuiTableColumnFlags_WidthFixed, 56.0f);
                 ImGui::TableHeadersRow();
 
-                // 涓存椂鎸夊墠缂€鍒嗙粍
-                std::map<std::string, std::vector<TimeStamp>> categorizedTimes;
-                for (const auto& ts : m_pRenderer->GetTimingValues())
+                auto drawChildRow = [&](const char* label, float us)
                 {
-                    size_t pos = ts.m_label.find('/');
-                    std::string category = (pos != std::string::npos) ? ts.m_label.substr(0, pos) : "Uncategorized";
-                    std::string passName = (pos != std::string::npos) ? ts.m_label.substr(pos + 1) : ts.m_label;
+                    char tbuf[32];
+                    formatTime(tbuf, sizeof(tbuf), us);
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::Text("  %s", label);
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::TextColored(scopeColor(us), "%s", tbuf);
+                    ImGui::TableSetColumnIndex(2);
+                    ImGui::TextDisabled("%.1f%%", (us / frameUs) * 100.0f);
+                };
 
-                    categorizedTimes[category].push_back({passName, ts.m_microseconds}); // 浼唬鐮佹瀯閫?
+                auto beginGroup = [&](const char* groupName, float totalUs, bool defaultOpen) -> bool
+                {
+                    char tbuf[32];
+                    formatTime(tbuf, sizeof(tbuf), totalUs);
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanFullWidth;
+                    if (defaultOpen)
+                        flags |= ImGuiTreeNodeFlags_DefaultOpen;
+                    const bool open = ImGui::TreeNodeEx(groupName, flags);
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::TextColored(scopeColor(totalUs), "%s", tbuf);
+                    ImGui::TableSetColumnIndex(2);
+                    ImGui::TextDisabled("%.1f%%", (totalUs / frameUs) * 100.0f);
+                    return open;
+                };
+
+                if (beginGroup("Game / Scene", gameUs, false))
+                {
+                    drawChildRow("ImGui NewFrame & Viewport Sync", cpu.imguiNewFrameUs);
+                    drawChildRow("Scene RenderList Bind (0-copy)", cpu.sceneCopyUs);
+                    drawChildRow("Input, Camera & Buffer Update", cpu.gameUpdateUs);
+                    ImGui::TreePop();
                 }
 
-                // 娓叉煋鍒嗙被鏍?
-                for (const auto& [category, passes] : categorizedTimes)
+                const float prepareUs = cpu.GetRenderPrepareTotalUs();
+                if (beginGroup("Render Prepare", prepareUs, prepareUs >= 1000.0f))
                 {
-                    float categoryTotalTime = 0.0f;
+                    drawChildRow("Light & Shadow Update", cpu.lightUpdateUs);
+                    drawChildRow("Config Serialize (Engine.ini)", cpu.configSerializeUs);
+                    drawChildRow("Update Constant Buffers", cpu.updateConstBufUs);
+                    drawChildRow("GPU Timer Readback", cpu.gpuTimerReadbackUs);
+                    ImGui::TreePop();
+                }
+
+                if (beginGroup("Draw / Record Passes", cpu.recordPassesTotalUs, cpu.recordPassesTotalUs >= 1000.0f))
+                {
+                    std::vector<TimeStamp> passes = cpu.passRecordUs;
+                    if (m_bTimingSortByCost)
+                    {
+                        std::stable_sort(passes.begin(),
+                                         passes.end(),
+                                         [](const TimeStamp& a, const TimeStamp& b)
+                                         {
+                                             return a.m_microseconds > b.m_microseconds;
+                                         });
+                    }
                     for (const auto& p : passes)
-                        categoryTotalTime += p.m_microseconds;
+                    {
+                        drawChildRow(p.m_label.c_str(), p.m_microseconds);
+                    }
+                    ImGui::TreePop();
+                }
+
+                const float submitAndWaitUs = cpu.submitCmdListUs + waitPresentUs;
+                if (beginGroup("Submit & Wait / Present", submitAndWaitUs, false))
+                {
+                    drawChildRow("BeginFrame (GPU Fence & Reset)", cpu.beginFrameWaitUs);
+                    drawChildRow("Submit CommandList", cpu.submitCmdListUs);
+                    drawChildRow("EndFrame & Present (VSync)", cpu.endFramePresentUs);
+                    ImGui::TreePop();
+                }
+
+                ImGui::EndTable();
+            }
+            ImGui::TreePop();
+        }
+
+        ImGui::Spacing();
+
+        // ---- 3. GPU Timing Breakdown (UE5 `stat gpu` style) ----
+        char gpuHeader[96];
+        char gpuBuf[32];
+        formatTime(gpuBuf, sizeof(gpuBuf), gpuTotalUs);
+        snprintf(gpuHeader, sizeof(gpuHeader), "GPU Timing  (Total: %s)###GPUTimingSection", gpuBuf);
+
+        if (ImGui::TreeNodeEx(gpuHeader, ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanFullWidth))
+        {
+            struct GPUCategory
+            {
+                std::string name;
+                float totalUs = 0.0f;
+                std::vector<TimeStamp> passes;
+            };
+
+            std::vector<GPUCategory> categories;
+            std::unordered_map<std::string, size_t> categoryIndex;
+            std::vector<std::string> orderedLabels;
+            std::unordered_map<std::string, float> rawPassSums;
+
+            for (const auto& rawTs : m_pRenderer->GetTimingValues())
+            {
+                // Total GPU Time is displayed in its dedicated summary row and must
+                // never be categorized under a pass group or "Other"/"Uncategorized".
+                if (rawTs.m_label == "Total GPU Time")
+                    continue;
+                if (rawPassSums.find(rawTs.m_label) == rawPassSums.end())
+                    orderedLabels.push_back(rawTs.m_label);
+                rawPassSums[rawTs.m_label] += rawTs.m_microseconds;
+            }
+
+            for (const auto& label : orderedLabels)
+            {
+                float us = rawPassSums[label];
+                if (m_bTimingSmoothed)
+                {
+                    auto it = m_smoothedGpuPassUs.find(label);
+                    if (it != m_smoothedGpuPassUs.end())
+                        us = it->second;
+                }
+
+                const size_t pos = label.find('/');
+                const std::string category = (pos != std::string::npos) ? label.substr(0, pos) : "Other";
+                const std::string passName = (pos != std::string::npos) ? label.substr(pos + 1) : label;
+
+                auto idxIt = categoryIndex.find(category);
+                if (idxIt == categoryIndex.end())
+                {
+                    categoryIndex.emplace(category, categories.size());
+                    categories.push_back(GPUCategory{category, us, {{passName, us}}});
+                }
+                else
+                {
+                    auto& cat = categories[idxIt->second];
+                    cat.totalUs += us;
+                    cat.passes.push_back({passName, us});
+                }
+            }
+
+            if (m_bTimingSortByCost)
+            {
+                std::stable_sort(categories.begin(),
+                                 categories.end(),
+                                 [](const GPUCategory& a, const GPUCategory& b)
+                                 {
+                                     return a.totalUs > b.totalUs;
+                                 });
+            }
+
+            const float gpuDenom = std::max(gpuTotalUs, 1.0f);
+            const ImGuiTableFlags tblFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                             ImGuiTableFlags_SizingStretchProp;
+            if (ImGui::BeginTable("GPUTimingTable", 3, tblFlags))
+            {
+                char colTime[32];
+                snprintf(colTime, sizeof(colTime), "Time (%s)", unitLabel);
+                ImGui::TableSetupColumn("GPU Pass / Category", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn(colTime, ImGuiTableColumnFlags_WidthFixed, 76.0f);
+                ImGui::TableSetupColumn("% GPU", ImGuiTableColumnFlags_WidthFixed, 56.0f);
+                ImGui::TableHeadersRow();
+
+                // Dedicated pinned summary row for Total GPU Time (never in Uncategorized/Other).
+                {
+                    char totalBuf[32];
+                    formatTime(totalBuf, sizeof(totalBuf), gpuTotalUs);
+                    ImGui::TableNextRow();
+                    ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, IM_COL32(50, 72, 100, 90));
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "Total GPU Time");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::TextColored(unitStatColor(gpuTotalUs, 6000.0f, 12000.0f), "%s", totalBuf);
+                    ImGui::TableSetColumnIndex(2);
+                    ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "100.0%%");
+                }
+
+                for (const auto& cat : categories)
+                {
+                    char tbuf[32];
+                    formatTime(tbuf, sizeof(tbuf), cat.totalUs);
 
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
-
-                    // 鍒嗙被鑺傜偣锛堢矖浣撴垨涓嶅悓棰滆壊鎻愮ず锛?
-                    bool nodeOpen = ImGui::TreeNodeEx(category.c_str(), ImGuiTreeNodeFlags_SpanFullWidth);
+                    const bool nodeOpen = ImGui::TreeNodeEx(cat.name.c_str(), ImGuiTreeNodeFlags_SpanFullWidth);
 
                     ImGui::TableSetColumnIndex(1);
-                    ImGui::Text("%.2f", categoryTotalTime); // 鏄剧ず璇ョ被鍒殑鎬昏€楁椂
+                    ImGui::TextColored(scopeColor(cat.totalUs), "%s", tbuf);
+
+                    ImGui::TableSetColumnIndex(2);
+                    ImGui::TextDisabled("%.1f%%", (cat.totalUs / gpuDenom) * 100.0f);
 
                     if (nodeOpen)
                     {
-                        for (const auto& ts : passes)
+                        std::vector<TimeStamp> subPasses = cat.passes;
+                        if (m_bTimingSortByCost)
                         {
+                            std::stable_sort(subPasses.begin(),
+                                             subPasses.end(),
+                                             [](const TimeStamp& a, const TimeStamp& b)
+                                             {
+                                                 return a.m_microseconds > b.m_microseconds;
+                                             });
+                        }
+                        for (const auto& sp : subPasses)
+                        {
+                            char sbuf[32];
+                            formatTime(sbuf, sizeof(sbuf), sp.m_microseconds);
                             ImGui::TableNextRow();
                             ImGui::TableSetColumnIndex(0);
-                            ImGui::Text("  %s", ts.m_label.c_str()); // 缂╄繘琛ㄧず灞傜骇
-
-                            ImVec4 color = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-                            if (ts.m_microseconds > 2000.0f)
-                                color = ImVec4(1.0f, 0.4f, 0.4f, 1.0f);
-                            else if (ts.m_microseconds > 500.0f)
-                                color = ImVec4(1.0f, 0.8f, 0.4f, 1.0f);
-
+                            ImGui::Text("  %s", sp.m_label.c_str());
                             ImGui::TableSetColumnIndex(1);
-                            ImGui::TextColored(color, "%.2f", ts.m_microseconds);
+                            ImGui::TextColored(scopeColor(sp.m_microseconds), "%s", sbuf);
+                            ImGui::TableSetColumnIndex(2);
+                            ImGui::TextDisabled("%.1f%%", (sp.m_microseconds / gpuDenom) * 100.0f);
                         }
                         ImGui::TreePop();
                     }
                 }
                 ImGui::EndTable();
             }
+            ImGui::TreePop();
         }
-        ImGui::End();
     }
 
     void ElysiaFrame::DrawEntityNode(Entity* entity)
@@ -1877,7 +2344,10 @@ namespace ElysiaEngine
                 edited = true;
 
             if (edited)
+            {
                 model.materialParametersDirty = true;
+                SceneManager::GetInstance().MarkMaterialDirty();
+            }
             if (model.materialParametersDirty && !ImGui::IsAnyItemActive())
                 ElysiaModel::MaterialOverrides::SaveIfDirty(model);
         }
@@ -1922,21 +2392,17 @@ namespace ElysiaEngine
             data.lightDir = GetDirectionalLightDirection(entity->transform);
             data.lightIntensity = light.intensity;
             data.lightSourceAngleDegrees = light.sourceAngleDegrees;
+            const ShadowMethod globalShadowMethod = data.shadowParameter.shadowMethod;
             data.shadowParameter = light.shadow;
+            data.shadowParameter.shadowMethod = globalShadowMethod;
         };
 
-        auto refreshShadowLayoutIfMain = [&](ShadowType oldType, ShadowQuality oldQuality)
+        // Shadow type / quality changes are applied at the start of the next frame
+        // by LightManager::DetectShadowLayoutChange() -> Renderer::OnRender(),
+        // where the command list has not yet recorded references to the old shadow resources.
+        auto refreshShadowLayoutIfMain = [&]()
         {
             writeThroughIfMain();
-            if (scene.FindMainDirectionalLight() != entity)
-                return;
-            if (light.shadow.shadowType != oldType)
-                m_pRenderer->OnUpdateDisplayDependentResources(&m_swapChain);
-            if (light.shadow.shadowQuality != oldQuality)
-            {
-                m_pRenderer->OnUpdateDisplayDependentResources(&m_swapChain);
-                m_pRenderer->RefreshShadowDependentResources();
-            }
         };
 
         // UE ULightComponentBase + UDirectionalLightComponent Category = Light.
@@ -1953,8 +2419,6 @@ namespace ElysiaEngine
 
             if (ImGui::TreeNode("Advanced"))
             {
-                const ShadowType oldType = light.shadow.shadowType;
-                const ShadowQuality oldQuality = light.shadow.shadowQuality;
                 bool layoutChanged = false;
                 if (ElysiaRenderer::EnumCombo("Shadow Type", &light.shadow.shadowType))
                     layoutChanged = true;
@@ -1967,7 +2431,7 @@ namespace ElysiaEngine
                 ImGui::TextDisabled("PCF radius in shadow-map texels (this renderer has no PCSS).");
                 ImGui::Checkbox("Shadow TAA", &light.shadow.EnableTAA);
                 if (layoutChanged)
-                    refreshShadowLayoutIfMain(oldType, oldQuality);
+                    refreshShadowLayoutIfMain();
                 ImGui::TreePop();
             }
         }
@@ -1989,8 +2453,6 @@ namespace ElysiaEngine
             bool atmosphereSun = light.bAtmosphereSun;
             if (ImGui::Checkbox("Atmosphere Sun Light", &atmosphereSun))
             {
-                const ShadowType oldType = UserData::GetInstance().shadowParameter.shadowType;
-                const ShadowQuality oldQuality = UserData::GetInstance().shadowParameter.shadowQuality;
                 if (atmosphereSun)
                     scene.SetAtmosphereSun(entity);
                 else
@@ -2000,18 +2462,13 @@ namespace ElysiaEngine
                 if (pMain && pMain->pLight)
                 {
                     auto& data = UserData::GetInstance();
+                    const ShadowMethod globalShadowMethod = data.shadowParameter.shadowMethod;
                     data.lightColor = pMain->pLight->color;
                     data.lightDir = GetDirectionalLightDirection(pMain->transform);
                     data.lightIntensity = pMain->pLight->intensity;
                     data.lightSourceAngleDegrees = pMain->pLight->sourceAngleDegrees;
                     data.shadowParameter = pMain->pLight->shadow;
-                    if (data.shadowParameter.shadowType != oldType)
-                        m_pRenderer->OnUpdateDisplayDependentResources(&m_swapChain);
-                    if (data.shadowParameter.shadowQuality != oldQuality)
-                    {
-                        m_pRenderer->OnUpdateDisplayDependentResources(&m_swapChain);
-                        m_pRenderer->RefreshShadowDependentResources();
-                    }
+                    data.shadowParameter.shadowMethod = globalShadowMethod;
                 }
             }
         }
@@ -2187,10 +2644,9 @@ namespace ElysiaEngine
             camW = iconBtnW + spacing + numWidth;
         }
 
-        DebugMode displayMode = IsViewportViewMode(UserData::GetInstance().debugMode)
-                                    ? UserData::GetInstance().debugMode
-                                    : m_lastViewportViewMode;
-        const char* viewLabel = GetViewportViewModeLabel(displayMode);
+        const char* viewLabel = "Lit";
+        ElysiaEditor::EditorIcon viewIcon = ElysiaEditor::EditorIcon::Lit;
+        ResolveActiveViewMode(UserData::GetInstance(), viewLabel, viewIcon);
         const float viewIconW = ElysiaEditor::EditorIcons::DisplaySize;
         const float viewW = padX * 2.0f + viewIconW + 4.0f
                             + ImGui::CalcTextSize(viewLabel).x + 4.0f + 8.0f;
@@ -2300,27 +2756,20 @@ namespace ElysiaEngine
     {
         using ElysiaEditor::EditorIcon;
         auto& icons = ElysiaEditor::EditorIcons::Get();
-        auto& debugMode = UserData::GetInstance().debugMode;
-        if (IsViewportViewMode(debugMode))
-            m_lastViewportViewMode = debugMode;
+        auto& userData = UserData::GetInstance();
+        auto& debugMode = userData.debugMode;
+        auto& sssr = userData.sssrParameter;
+        auto& ae = userData.autoExposureParameter;
 
-        const DebugMode displayMode = IsViewportViewMode(debugMode)
-                                          ? debugMode
-                                          : m_lastViewportViewMode;
-        const char* label = GetViewportViewModeLabel(displayMode);
+        // Migrate legacy SSSRHIZ / SSSRTileClassify into DebugMode::SSSR + debugTarget,
+        // and prevent an inconsistent SSSR + None state (e.g. after ini load).
+        ElysiaRenderer::NormalizeSSSRDebugMode(debugMode, sssr);
+        if (debugMode == DebugMode::SSSR && sssr.debugTarget == SSSRDebugTarget::None)
+            debugMode = DebugMode::None;
+
+        const char* label = "Lit";
         EditorIcon icon = EditorIcon::Lit;
-        if (displayMode == DebugMode::Emission)
-            icon = EditorIcon::Unlit;
-        else if (displayMode == DebugMode::LightingOnly)
-            icon = EditorIcon::LightingOnly;
-        else if (displayMode == DebugMode::Wireframe)
-            icon = EditorIcon::Count;
-        else if (IsBufferVisualizationMode(displayMode))
-            icon = EditorIcon::BufferVisualization;
-        else if (IsShadowVisualizationMode(displayMode))
-            icon = EditorIcon::VirtualShadowMap;
-        else if (IsGIVisualizationMode(displayMode))
-            icon = EditorIcon::Lumen;
+        ResolveActiveViewMode(userData, label, icon);
 
         const char* tooltip = "View mode settings for the current viewport.";
         if (icons.IconLabelButton(icon, label, tooltip, false, true, "ViewMode"))
@@ -2333,11 +2782,18 @@ namespace ElysiaEngine
         if (!ImGui::BeginPopup("##ViewModePopup"))
             return;
 
+        auto clearExposureOverlays = [&]()
+        {
+            ae.visualizeHDR = false;
+            ae.visualizeLocalExposure = false;
+        };
+
         auto applyMode = [&](DebugMode mode)
         {
             debugMode = mode;
-            if (IsViewportViewMode(mode))
-                m_lastViewportViewMode = mode;
+            if (mode != DebugMode::SSSR)
+                sssr.debugTarget = SSSRDebugTarget::None;
+            clearExposureOverlays();
             ImGui::CloseCurrentPopup();
         };
 
@@ -2355,36 +2811,22 @@ namespace ElysiaEngine
             ImGui::Dummy(ImVec2(r * 2.0f + 8.0f, h));
         };
 
-        auto modeRow = [&](EditorIcon rowIcon, const char* rowLabel, DebugMode mode)
+        auto modeRow = [&](EditorIcon rowIcon, const char* rowLabel, DebugMode mode, bool isActive)
         {
             ImGui::PushID(rowLabel);
-            menuRadio(debugMode == mode);
+            menuRadio(isActive);
             ImGui::SameLine(0.0f, 0.0f);
             if (icons.IsValid(rowIcon))
             {
                 icons.Image(rowIcon);
                 ImGui::SameLine(0.0f, 4.0f);
             }
-            if (ImGui::Selectable(rowLabel, debugMode == mode))
+            if (ImGui::Selectable(rowLabel, isActive))
                 applyMode(mode);
             ImGui::PopID();
         };
 
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextUnformatted("VIEW MODE");
-        ImGui::PopStyleColor();
-
-        modeRow(EditorIcon::Lit, "Lit", DebugMode::None);
-        modeRow(EditorIcon::Unlit, "Unlit", DebugMode::Emission);
-        modeRow(EditorIcon::Count, "Wireframe", DebugMode::Wireframe);
-        modeRow(EditorIcon::LightingOnly, "Lighting Only", DebugMode::LightingOnly);
-
-        auto visSubmenu = [&](const char* id,
-                              EditorIcon menuIcon,
-                              const char* title,
-                              bool parentOn,
-                              const BufferVisualizationEntry* entries,
-                              size_t count)
+        auto beginSubmenuRow = [&](const char* id, EditorIcon menuIcon, const char* title, bool parentOn) -> bool
         {
             ImGui::PushID(id);
             menuRadio(parentOn);
@@ -2394,41 +2836,309 @@ namespace ElysiaEngine
                 icons.Image(menuIcon);
                 ImGui::SameLine(0.0f, 4.0f);
             }
-            if (ImGui::BeginMenu(title))
-            {
-                for (size_t i = 0; i < count; ++i)
-                {
-                    const BufferVisualizationEntry& entry = entries[i];
-                    ImGui::PushID(static_cast<int>(entry.mode));
-                    menuRadio(debugMode == entry.mode);
-                    ImGui::SameLine(0.0f, 0.0f);
-                    if (ImGui::Selectable(entry.label, debugMode == entry.mode))
-                        applyMode(entry.mode);
-                    ImGui::PopID();
-                }
-                ImGui::EndMenu();
-            }
+            const bool open = ImGui::BeginMenu(title);
+            if (!open)
+                ImGui::PopID();
+            return open;
+        };
+
+        auto endSubmenuRow = []()
+        {
+            ImGui::EndMenu();
             ImGui::PopID();
         };
 
-        visSubmenu("BufferVisualizationMenu",
-                   EditorIcon::BufferVisualization,
-                   "Buffer Visualization",
-                   IsBufferVisualizationMode(debugMode),
-                   kBufferVisualizationModes,
-                   sizeof(kBufferVisualizationModes) / sizeof(kBufferVisualizationModes[0]));
-        visSubmenu("ShadowVisualizationMenu",
-                   EditorIcon::VirtualShadowMap,
-                   "Shadow",
-                   IsShadowVisualizationMode(debugMode),
-                   kShadowVisualizationModes,
-                   sizeof(kShadowVisualizationModes) / sizeof(kShadowVisualizationModes[0]));
-        visSubmenu("GIVisualizationMenu",
-                   EditorIcon::Lumen,
-                   "GI",
-                   IsGIVisualizationMode(debugMode),
-                   kGIVisualizationModes,
-                   sizeof(kGIVisualizationModes) / sizeof(kGIVisualizationModes[0]));
+        const bool exposureOverlayActive = ae.visualizeHDR || ae.visualizeLocalExposure;
+        const bool isLitActive = (debugMode == DebugMode::None) && !exposureOverlayActive;
+
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextUnformatted("VIEW MODE");
+        ImGui::PopStyleColor();
+
+        modeRow(EditorIcon::Lit, "Lit", DebugMode::None, isLitActive);
+        modeRow(EditorIcon::Unlit, "Unlit", DebugMode::Emission, debugMode == DebugMode::Emission);
+        modeRow(EditorIcon::Count, "Wireframe", DebugMode::Wireframe, debugMode == DebugMode::Wireframe);
+        modeRow(EditorIcon::LightingOnly, "Lighting Only", DebugMode::LightingOnly, debugMode == DebugMode::LightingOnly);
+
+        // Buffer Visualization (with nested AO debug target + mipmap controls)
+        if (beginSubmenuRow("BufferVisualizationMenu",
+                            EditorIcon::BufferVisualization,
+                            "Buffer Visualization",
+                            IsBufferVisualizationMode(debugMode)))
+        {
+            constexpr size_t kBufCount =
+                sizeof(kBufferVisualizationModes) / sizeof(kBufferVisualizationModes[0]);
+            for (size_t i = 0; i < kBufCount; ++i)
+            {
+                const BufferVisualizationEntry& entry = kBufferVisualizationModes[i];
+                if (entry.mode == DebugMode::AO)
+                {
+                    if (beginSubmenuRow("AOBufferMenu", EditorIcon::Count, "AO", debugMode == DebugMode::AO))
+                    {
+                        for (const auto& [target, name] : magic_enum::enum_entries<AODebugTarget>())
+                        {
+                            const bool active =
+                                (debugMode == DebugMode::AO) && (userData.aoParameter.debugTarget == target);
+                            std::string itemName(name);
+                            ImGui::PushID(static_cast<int>(target));
+                            menuRadio(active);
+                            ImGui::SameLine(0.0f, 0.0f);
+                            if (ImGui::Selectable(itemName.c_str(), active))
+                            {
+                                userData.aoParameter.debugTarget = target;
+                                applyMode(DebugMode::AO);
+                            }
+                            ImGui::PopID();
+                        }
+                        ImGui::Separator();
+                        ImGui::SetNextItemWidth(140.0f);
+                        ImGui::SliderInt("Mipmap Level", &userData.mipmapLevel, 0, 5);
+                        endSubmenuRow();
+                    }
+                    continue;
+                }
+
+                ImGui::PushID(static_cast<int>(entry.mode));
+                menuRadio(debugMode == entry.mode);
+                ImGui::SameLine(0.0f, 0.0f);
+                if (ImGui::Selectable(entry.label, debugMode == entry.mode))
+                    applyMode(entry.mode);
+                ImGui::PopID();
+            }
+            endSubmenuRow();
+        }
+
+        // Shadow Visualization + Shadow Frustum overlay toggle
+        if (beginSubmenuRow("ShadowVisualizationMenu",
+                            EditorIcon::VirtualShadowMap,
+                            "Shadow",
+                            IsShadowVisualizationMode(debugMode)))
+        {
+            constexpr size_t kShadowCount =
+                sizeof(kShadowVisualizationModes) / sizeof(kShadowVisualizationModes[0]);
+            for (size_t i = 0; i < kShadowCount; ++i)
+            {
+                const BufferVisualizationEntry& entry = kShadowVisualizationModes[i];
+                ImGui::PushID(static_cast<int>(entry.mode));
+                menuRadio(debugMode == entry.mode);
+                ImGui::SameLine(0.0f, 0.0f);
+                if (ImGui::Selectable(entry.label, debugMode == entry.mode))
+                    applyMode(entry.mode);
+                ImGui::PopID();
+            }
+            ImGui::Separator();
+            ImGui::Checkbox("Show Shadow Frustum", &m_bShowShadowFrustum);
+            endSubmenuRow();
+        }
+
+        // GI Visualization + Probe / AABB debug options
+        if (beginSubmenuRow("GIVisualizationMenu",
+                            EditorIcon::Lumen,
+                            "GI",
+                            IsGIVisualizationMode(debugMode)))
+        {
+            constexpr size_t kGICount =
+                sizeof(kGIVisualizationModes) / sizeof(kGIVisualizationModes[0]);
+            for (size_t i = 0; i < kGICount; ++i)
+            {
+                const BufferVisualizationEntry& entry = kGIVisualizationModes[i];
+                ImGui::PushID(static_cast<int>(entry.mode));
+                menuRadio(debugMode == entry.mode);
+                ImGui::SameLine(0.0f, 0.0f);
+                if (ImGui::Selectable(entry.label, debugMode == entry.mode))
+                    applyMode(entry.mode);
+                ImGui::PopID();
+            }
+            ImGui::Separator();
+            ImGui::SetNextItemWidth(140.0f);
+            ImGui::SliderInt("Instance GI", &userData.instanceID, 0, 102);
+            ImGui::Checkbox("Enable Line", &userData.GIParameter.enableLine);
+            ImGui::SetNextItemWidth(140.0f);
+            ImGui::SliderFloat("Line Thickness", &userData.GIParameter.lineWidth, 0.f, 5.f);
+            ImGui::Checkbox("Hide Inactive Probe", &userData.GIParameter.bHideInactiveProbe);
+            endSubmenuRow();
+        }
+
+        ImGui::Separator();
+
+        // Bloom Debug Target
+        if (beginSubmenuRow("BloomVisualizationMenu",
+                            EditorIcon::BufferVisualization,
+                            "Bloom",
+                            debugMode == DebugMode::Bloom))
+        {
+            for (const auto& [mode, name] : magic_enum::enum_entries<DebugDownOrUp>())
+            {
+                const bool active =
+                    (debugMode == DebugMode::Bloom) && (userData.bloomParameter.debugMode == mode);
+                std::string itemName(name);
+                ImGui::PushID(static_cast<int>(mode));
+                menuRadio(active);
+                ImGui::SameLine(0.0f, 0.0f);
+                if (ImGui::Selectable(itemName.c_str(), active))
+                {
+                    userData.bloomParameter.debugMode = mode;
+                    applyMode(DebugMode::Bloom);
+                }
+                ImGui::PopID();
+            }
+            ImGui::Separator();
+            ImGui::SetNextItemWidth(140.0f);
+            ImGui::SliderInt("Mipmap Level", &userData.bloomParameter.mipmap, 0, 5);
+            endSubmenuRow();
+        }
+
+        // SSSR Debug Target (HIZ / Tile Classify / Intersection)
+        if (beginSubmenuRow("SSSRVisualizationMenu",
+                            EditorIcon::BufferVisualization,
+                            "SSSR",
+                            IsSSSRVisualizationMode(debugMode)))
+        {
+            auto sssrTargetRow = [&](const char* itemLabel,
+                                     SSSRDebugTarget target,
+                                     bool active,
+                                     const char* itemTooltip,
+                                     auto onSelect)
+            {
+                ImGui::PushID(itemLabel);
+                menuRadio(active);
+                ImGui::SameLine(0.0f, 0.0f);
+                if (ImGui::Selectable(itemLabel, active))
+                {
+                    sssr.debugTarget = target;
+                    onSelect();
+                    applyMode(DebugMode::SSSR);
+                }
+                if (itemTooltip && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", itemTooltip);
+                ImGui::PopID();
+            };
+
+            sssrTargetRow("HIZ",
+                          SSSRDebugTarget::HIZ,
+                          debugMode == DebugMode::SSSR && sssr.debugTarget == SSSRDebugTarget::HIZ,
+                          "Raw Hi-Z depth mip (or parent 2x2 min validation when enabled).",
+                          []() {});
+            sssrTargetRow("Tile Classify - Classification",
+                          SSSRDebugTarget::TileClassify,
+                          debugMode == DebugMode::SSSR &&
+                              sssr.debugTarget == SSSRDebugTarget::TileClassify &&
+                              sssr.tileClassifyDebugView == SSSRTileClassifyDebugView::Classification,
+                          ElysiaRenderer::GetSSSRTileClassifyDebugViewDescription(
+                              SSSRTileClassifyDebugView::Classification),
+                          [&]() { sssr.tileClassifyDebugView = SSSRTileClassifyDebugView::Classification; });
+            sssrTargetRow("Tile Classify - Copy Flags",
+                          SSSRDebugTarget::TileClassify,
+                          debugMode == DebugMode::SSSR &&
+                              sssr.debugTarget == SSSRDebugTarget::TileClassify &&
+                              sssr.tileClassifyDebugView == SSSRTileClassifyDebugView::CopyFlags,
+                          ElysiaRenderer::GetSSSRTileClassifyDebugViewDescription(
+                              SSSRTileClassifyDebugView::CopyFlags),
+                          [&]() { sssr.tileClassifyDebugView = SSSRTileClassifyDebugView::CopyFlags; });
+            sssrTargetRow("Intersection",
+                          SSSRDebugTarget::Intersection,
+                          debugMode == DebugMode::SSSR && sssr.debugTarget == SSSRDebugTarget::Intersection,
+                          ElysiaRenderer::GetSSSRDebugTargetDescription(SSSRDebugTarget::Intersection),
+                          []() {});
+
+            ImGui::Separator();
+            ImGui::SetNextItemWidth(140.0f);
+            ImGui::SliderInt("HIZ Mip", &sssr.debugMip, 0, 12);
+            ImGui::Checkbox("Validate Against Parent", &sssr.debugValidate);
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip(
+                    "Off: raw device depth of this mip.\n"
+                    "On: green matches; red is farther than parent 2x2 min; blue is closer; magenta means missing mip.");
+            }
+            endSubmenuRow();
+        }
+
+        // Exposure Visualization (HDR Eye Adaptation & Local Exposure)
+        if (beginSubmenuRow("ExposureVisualizationMenu",
+                            EditorIcon::BufferVisualization,
+                            "Exposure",
+                            exposureOverlayActive))
+        {
+            ImGui::PushID("ExposureOff");
+            menuRadio(!exposureOverlayActive);
+            ImGui::SameLine(0.0f, 0.0f);
+            if (ImGui::Selectable("Off", !exposureOverlayActive))
+            {
+                clearExposureOverlays();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopID();
+
+            if (beginSubmenuRow("HDRVisualizationMenu",
+                                EditorIcon::Count,
+                                "HDR (Eye Adaptation)",
+                                ae.visualizeHDR && !ae.visualizeLocalExposure))
+            {
+                for (const auto& [type, name] : magic_enum::enum_entries<AutoExposureVisualizeDebugType>())
+                {
+                    const bool active =
+                        ae.visualizeHDR && !ae.visualizeLocalExposure && ae.visualizeDebugType == type;
+                    std::string itemName(name);
+                    ImGui::PushID(static_cast<int>(type));
+                    menuRadio(active);
+                    ImGui::SameLine(0.0f, 0.0f);
+                    if (ImGui::Selectable(itemName.c_str(), active))
+                    {
+                        debugMode = DebugMode::None;
+                        sssr.debugTarget = SSSRDebugTarget::None;
+                        ae.visualizeHDR = true;
+                        ae.visualizeLocalExposure = false;
+                        ae.visualizeDebugType = type;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::Separator();
+                ImGui::SetNextItemWidth(140.0f);
+                ImGui::SliderFloat("Luminance Scale", &ae.visualizeLuminanceScale, 0.01f, 16.0f);
+                endSubmenuRow();
+            }
+
+            if (beginSubmenuRow("LocalExposureVisualizationMenu",
+                                EditorIcon::Count,
+                                "Local Exposure",
+                                ae.visualizeLocalExposure))
+            {
+                ae.localExposureVisualizationMode =
+                    SanitizeLocalExposureVisualizationMode(ae.localExposureVisualizationMode);
+                for (const LocalExposureVisualizationEntry& entry : kLocalExposureVisualizationModes)
+                {
+                    const bool active =
+                        ae.visualizeLocalExposure && ae.localExposureVisualizationMode == entry.mode;
+                    ImGui::PushID(static_cast<int>(entry.mode));
+                    menuRadio(active);
+                    ImGui::SameLine(0.0f, 0.0f);
+                    if (ImGui::Selectable(entry.label, active))
+                    {
+                        debugMode = DebugMode::None;
+                        sssr.debugTarget = SSSRDebugTarget::None;
+                        ae.visualizeLocalExposure = true;
+                        ae.visualizeHDR = false;
+                        ae.localExposureVisualizationMode = entry.mode;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::Separator();
+                ImGui::SetNextItemWidth(140.0f);
+                ImGui::SliderFloat("Highlight Threshold", &ae.localExposureHighlightThreshold, 0.0f, 4.0f);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Log2 stops from middle grey. 0 stripes every pixel brighter than that.");
+                ImGui::SetNextItemWidth(140.0f);
+                ImGui::SliderFloat("Shadow Threshold", &ae.localExposureShadowThreshold, 0.0f, 4.0f);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Log2 stops from middle grey. 0 stripes every pixel darker than that.");
+                endSubmenuRow();
+            }
+
+            endSubmenuRow();
+        }
 
         ImGui::EndPopup();
     }

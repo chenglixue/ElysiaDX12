@@ -78,6 +78,7 @@ namespace ElysiaRenderer
             const std::wstring& name);
 
         void ReleaseRT(std::unique_ptr<RenderTexture>& pRT);
+        void DestroyRenderTexture(const std::wstring& name);
 
     private:
         RenderTexture* CreateOrResizeRenderTexture(const RenderTextureDesc& desc);

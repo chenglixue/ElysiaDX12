@@ -146,7 +146,7 @@ namespace ElysiaRenderer
 
         // Resolve the click from the previous frame first, so a new copy can
         // safely reuse the readback buffer below.
-        ResolvePendingPick(context.renderList);
+        ResolvePendingPick(context.GetRenderList());
 
         if (UserData::GetInstance().debugMode == DebugMode::Wireframe)
             DrawWireframe(context);
@@ -200,7 +200,7 @@ namespace ElysiaRenderer
                              m_pCameraDepthRT->GetSRVResourceHeapIndex(),
                              passID);
 
-        for (auto& renderItem : context.renderList)
+        for (auto& renderItem : context.GetRenderList())
         {
             if (!renderItem.pAssociatedEntity || !renderItem.pAssociatedEntity->pMeshRenderer)
                 continue;
@@ -232,9 +232,10 @@ namespace ElysiaRenderer
         PIXHelper pix(m_pCommand->GetCommandList(), "Selection Mask Pass");
 
         // Gather render items of the selected entity
+        auto& renderList = context.GetRenderList();
         std::vector<RenderItem*> drawItems;
-        drawItems.reserve(context.renderList.size());
-        for (auto& renderItem : context.renderList)
+        drawItems.reserve(renderList.size());
+        for (auto& renderItem : renderList)
         {
             if (renderItem.pAssociatedEntity == pSelected)
             {
@@ -318,7 +319,7 @@ namespace ElysiaRenderer
         m_pCommand->DrawFullScreenTriangle();
         m_pCommand->AddBarrier(m_pDisplayRT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
-        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "SelectionOutline");
+        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "Editor/SelectionOutline");
     }
 
     void SelectionOutlinePass::RenderPick(ElysiaEngine::FrameContext& context,
@@ -329,9 +330,10 @@ namespace ElysiaRenderer
         PIXHelper pix(m_pCommand->GetCommandList(), "Selection Pick Pass");
 
         // LUT: render item index -> entity, resolved from the readback later
+        auto& renderList = context.GetRenderList();
         m_PickEntityLUT.clear();
-        m_PickEntityLUT.reserve(context.renderList.size());
-        for (auto& renderItem : context.renderList)
+        m_PickEntityLUT.reserve(renderList.size());
+        for (auto& renderItem : renderList)
         {
             m_PickEntityLUT.push_back(renderItem.pAssociatedEntity);
         }
@@ -346,11 +348,11 @@ namespace ElysiaRenderer
         // which is also the key into m_PickEntityLUT)
         std::vector<RenderItem*> pickDrawItems;
         std::vector<UINT> pickDrawIds;
-        pickDrawItems.reserve(context.renderList.size());
-        pickDrawIds.reserve(context.renderList.size());
-        for (size_t itemIndex = 0; itemIndex < context.renderList.size(); ++itemIndex)
+        pickDrawItems.reserve(renderList.size());
+        pickDrawIds.reserve(renderList.size());
+        for (size_t itemIndex = 0; itemIndex < renderList.size(); ++itemIndex)
         {
-            RenderItem& renderItem = context.renderList[itemIndex];
+            RenderItem& renderItem = renderList[itemIndex];
             if (!renderItem.pAssociatedEntity)
             {
                 continue;

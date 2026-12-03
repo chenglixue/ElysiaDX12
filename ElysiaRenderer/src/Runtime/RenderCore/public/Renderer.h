@@ -52,13 +52,19 @@ namespace ElysiaRenderer
         void OnCreate(DX12Device* pDevice,
                       SwapChain* pSwapChain,
                       ElysiaCore::DX12GraphicsContext* context);
-        void OnRender(ElysiaEngine::FrameContext frameContext);
+        void OnRender(ElysiaEngine::FrameContext& frameContext,
+                      CPUFrameTiming* pCpuTiming = nullptr);
         void OnDestory();
         void OnUpdateConstantBuffer(std::vector<RenderItem>& renderList);
 
-        const std::vector<TimeStamp>& GetTimingValues()
+        const std::vector<TimeStamp>& GetTimingValues() const
         {
             return m_TimeStamps;
+        }
+
+        float GetTotalGPUTimeUs() const noexcept
+        {
+            return m_pGPUTimer ? m_pGPUTimer->GetTotalGPUTimeUs() : 0.0f;
         }
 
         RenderTexture* GetDisplayRT() const
@@ -82,11 +88,14 @@ namespace ElysiaRenderer
 
         std::vector<std::unique_ptr<D3D12_SAMPLER_DESC>> m_samplers{};
         std::vector<std::unique_ptr<BasePass>> m_passes{};
+        std::vector<std::string> m_passNames{};
         eastl::vector<std::unique_ptr<MeshRenderer>> m_meshRenderers;
         RenderTexture* m_pCameraColorRT = nullptr;
         RenderTexture* m_pCameraDepthRT = nullptr;
         RenderTexture* m_pDisplayRT = nullptr;
         bool m_bSizeDependentResourcesReady = false;
+        uint64_t m_cachedTopologyVersion = 0;
+        uint64_t m_cachedTransformVersion = 0;
 
         // Warms every runtime-switchable shader keyword combination inside the
         // PSO precache batch, so toggling those settings later is a cache lookup
@@ -94,10 +103,11 @@ namespace ElysiaRenderer
         void PrecacheKeywordCombinations();
 
         template <typename T, typename... Args>
-        Renderer& AddPass(Args&&... args)
+        Renderer& AddPass(const char* name, Args&&... args)
         {
             m_passes.emplace_back(std::make_unique<T>(std::forward<Args>(args)...));
-            return *this; // 返回自身以支持链式调用
+            m_passNames.emplace_back(name ? name : "Pass");
+            return *this;
         }
     };
 }

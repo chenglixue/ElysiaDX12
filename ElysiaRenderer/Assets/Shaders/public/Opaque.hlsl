@@ -6,9 +6,6 @@
 #pragma Blend Disabled
 #pragma Depth Reversed
 
-#pragma shader_feature SHADOW_QUALITY_LOW SHADOW_QUALITY_MIDDLE SHADOW_QUALITY_HIGH SHADOW_QUALITY_VERYHIGH
-#pragma shader_feature HARD_SHADOW SOFT_SHADOW
-
 #define DEBUG_NONE 0
 #define DEBUG_AO 1
 #define DEBUG_GIPROBE 2
@@ -36,6 +33,8 @@ cbuffer PassConstant : register(b0, perPassSpace)
     float g_DDGIEncodingGamma;
     float3 g_GridOrigin;
     float3 g_GridSpacing;
+    float4 g_ProbeScrollOffsets;
+    UINT g_CascadeDataBufferIndex;
     UINT g_IrradianceTexIndex;
     UINT g_DistanceTexIndex;
     UINT g_ProbeOffsetsIndex;
@@ -174,35 +173,27 @@ PSOutput PS(PSInput i)
         AO = 1;
     }
     float4 lighting = GetDynamicLighting(inputParam, GBufferData, mainLightData, AO);
-    float blendWeight = DDGIGetVolumeBlendWeight(inputParam.PositionWS,
-                                                 g_GridOrigin,
-                                                 g_GridSpacing,
-                                                 0,
-                                                 float4(0, 0, 0, 1));
-    float3 IBL = 0.f;
-    if (blendWeight > 0)
-    {
-        IBL = SampleDDGI(inputParam.PositionWS,
-                         inputParam.NormalWS,
-                         DDGIGetSurfaceBias(inputParam.NormalWS,
-                                            inputParam.ScreenVector,
-                                            g_ProbeNormalBias,
-                                            g_ProbeViewBias),
-                         g_GridOrigin,
-                         g_GridSpacing,
-                         g_GridDimensions,
-                         g_DDGIEncodingGamma,
-                         g_IrradianceTexSize,
-                         g_IrradianceTexIndex,
-                         g_DistanceTexSize,
-                         g_DistanceTexIndex,
-                         g_ProbeOffsetsIndex,
-                         g_ProbeStatesIndex,
-                         WarpLinearSampler
-                  ) * g_AmbientTint * g_AmbientIntensity * blendWeight;
-        IBL *= (GBufferData.DiffuseColor.rgb) / PI;
-        lighting += float4(IBL, 1.f) * AO;
-    }
+    // Distant sky SH fallback (used only beyond Cascade 1 outer boundary so far walls never go pitch black).
+    float skyHemiOcclusion = lerp(0.35f, 1.0f, inputParam.NormalWS.y * 0.5f + 0.5f);
+    float3 skyFallbackIrradiance = CalcIrradiance(inputParam.NormalWS) * PI * skyHemiOcclusion;
+    float3 ddgiIrradiance = SampleDDGICascades(inputParam.PositionWS,
+                                               inputParam.NormalWS,
+                                               inputParam.ScreenVector,
+                                               g_ProbeNormalBias,
+                                               g_ProbeViewBias,
+                                               g_GridDimensions,
+                                               g_DDGIEncodingGamma,
+                                               g_IrradianceTexSize,
+                                               g_IrradianceTexIndex,
+                                               g_DistanceTexSize,
+                                               g_DistanceTexIndex,
+                                               g_ProbeOffsetsIndex,
+                                               g_ProbeStatesIndex,
+                                               g_CascadeDataBufferIndex,
+                                               ClampLinearSampler,
+                                               skyFallbackIrradiance);
+    float3 IBL = ddgiIrradiance * g_AmbientTint * g_AmbientIntensity * (GBufferData.DiffuseColor.rgb) / PI;
+    lighting += float4(IBL, 1.f) * AO;
     if (g_SkyLightEnable != 0)
     {
         float3 skyIrradiance = CalcIrradiance(inputParam.NormalWS);

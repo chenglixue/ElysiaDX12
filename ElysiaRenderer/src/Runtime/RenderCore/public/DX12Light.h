@@ -51,6 +51,7 @@ namespace ElysiaRenderer
 
 		virtual LightData CreateLightData() override;
 		void CreateMainShadow(float boundSphereRadius, DXGI_FORMAT format);
+		void DestroyMainShadow();
 		
 		DX12Shadow* GetMainShadow() const noexcept;
 		RenderTexture* GetMainShadowRT() const noexcept;

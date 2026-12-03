@@ -150,10 +150,18 @@ namespace ElysiaRenderer
                 dst->ZBufferParams = GetZBufferParams(
                     CameraManager::GetInstance().GetMainCamera()->GetNearZ(),
                     CameraManager::GetInstance().GetMainCamera()->GetFarZ());
-                dst->shadowMatrix = LightManager::GetInstance().GetMainShadow()->GetShadowMat();
-                dst->shadowSize = GetScreenSize(Vector2(
-                    LightManager::GetInstance().GetMainShadow()->GetWidth(),
-                    LightManager::GetInstance().GetMainShadow()->GetHeight()));
+                if (DX12Shadow* pMainShadow = LightManager::GetInstance().GetMainShadow())
+                {
+                    dst->shadowMatrix = pMainShadow->GetShadowMat();
+                    dst->shadowSize = GetScreenSize(Vector2(
+                        pMainShadow->GetWidth(),
+                        pMainShadow->GetHeight()));
+                }
+                else
+                {
+                    dst->shadowMatrix = Matrix::Identity;
+                    dst->shadowSize = Vector4::Zero;
+                }
 
                 dst->OpaqueColorIndex = m_pCameraColorRT->GetResourceHeapIndex();
                 dst->OpaqueDepthIndex = m_pCameraDepthRT->GetResourceHeapIndex();
@@ -161,8 +169,14 @@ namespace ElysiaRenderer
                 dst->GGX_E_LUT_Index = shaderGlobalData.GGX_E_LUT_Index.GetResourceHeapIndex();
                 dst->GGX_Eavg_LUT_Index = shaderGlobalData.GGX_Eavg_LUT_Index.GetResourceHeapIndex();
                 dst->BlueNoiseTexIndex = shaderGlobalData.blueNoiseTexIndex.GetResourceHeapIndex();
-                dst->ShadowTexIndex = LightManager::GetInstance().GetMainShadowRT()->
-                                                                  GetResourceHeapIndex();
+                if (RenderTexture* pMainShadowRT = LightManager::GetInstance().GetMainShadowRT())
+                {
+                    dst->ShadowTexIndex = pMainShadowRT->GetResourceHeapIndex();
+                }
+                else
+                {
+                    dst->ShadowTexIndex = 0u;
+                }
                 dst->GBuffer0Index = RenderTargetManager::GetInstance()
                                      .GetRenderTexture(GBufferPass::RenderTextureIDs::GBuffer0ID)
                                      ->GetResourceHeapIndex();

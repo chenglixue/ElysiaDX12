@@ -5,7 +5,6 @@
 
 #include "Runtime/Engine/public/ElysiaFrame.h"
 
-#include "Runtime/RenderCore/Pass/public/ShadowPass.h"
 #include "../public/DX12Light.h"
 #include "../public/DX12Shadow.h"
 #include "Runtime/RenderCore/public/SceneManager.h"
@@ -51,7 +50,9 @@ namespace ElysiaRenderer
             pUserData.lightDir = m_pMainLight->m_lightDir;
             pUserData.lightIntensity = m_pMainLight->m_lightIntensity;
             pUserData.lightSourceAngleDegrees = light.sourceAngleDegrees;
+            const ShadowMethod globalShadowMethod = pUserData.shadowParameter.shadowMethod;
             pUserData.shadowParameter = light.shadow;
+            pUserData.shadowParameter.shadowMethod = globalShadowMethod;
         }
         else if (g_DirectionalLightsSpawned)
         {
@@ -66,30 +67,39 @@ namespace ElysiaRenderer
             m_pMainLight->m_lightIntensity = pUserData.lightIntensity;
         }
 
+        UpdateMainShadowTransform(context);
+        DetectShadowLayoutChange();
+    }
+
+    void LightManager::UpdateMainShadowTransform(const ElysiaEngine::FrameContext& context)
+    {
+        auto& pUserData = UserData::GetInstance();
+        if (pUserData.shadowParameter.shadowMethod != ShadowMethod::ClassicShadowMap)
+            return;
+
+        DX12Shadow* pMainShadow = m_pMainLight ? m_pMainLight->GetMainShadow() : nullptr;
+        if (pMainShadow == nullptr || context.pCamera == nullptr)
+            return;
+
         std::vector<BoundingBox> casterBounds;
         auto& entities = SceneManager::GetInstance().GetEntities();
         casterBounds.reserve(entities.size());
         for (const auto& entity : entities)
         {
             if (!entity)
-                AppendCasterBounds(*entity, casterBounds);
+                continue;
             const BoundingBox box = entity->GetWorldAABB();
             if (box.Extents.x <= 0.f && box.Extents.y <= 0.f && box.Extents.z <= 0.f)
                 continue;
             casterBounds.push_back(box);
         }
 
-        if (context.pCamera != nullptr)
-        {
-            m_pMainLight->GetMainShadow()->UpdateShadowTransform(
-                m_pMainLight.get(),
-                *context.pCamera,
-                pUserData.shadowParameter.shadowDistance,
-                casterBounds.data(),
-                casterBounds.size());
-        }
-
-        DetectShadowLayoutChange();
+        pMainShadow->UpdateShadowTransform(
+            m_pMainLight.get(),
+            *context.pCamera,
+            pUserData.shadowParameter.shadowDistance,
+            casterBounds.data(),
+            casterBounds.size());
     }
 
     DX12DirectionLight* LightManager::GetMainLight()
@@ -129,20 +139,45 @@ namespace ElysiaRenderer
 
     void LightManager::CaptureAppliedShadowLayout()
     {
-        const auto& shadow = UserData::GetInstance().shadowParameter;
+        const auto& userData = UserData::GetInstance();
+        const auto& shadow = userData.shadowParameter;
+        const auto& vsm = userData.vsmParameter;
+        m_appliedShadowMethod = shadow.shadowMethod;
         m_appliedShadowType = shadow.shadowType;
         m_appliedShadowQuality = shadow.shadowQuality;
+        m_appliedVSMClipmapCount = static_cast<int>(ClampVSMClipmapCount(vsm.clipmapCount));
+        m_appliedVSMVirtualPageDim = vsm.virtualPageDim;
+        m_appliedVSMPhysicalPool = vsm.physicalPool;
         m_bShadowLayoutDirty = false;
     }
 
     void LightManager::DetectShadowLayoutChange()
     {
-        const auto& shadow = UserData::GetInstance().shadowParameter;
-        if (shadow.shadowType == m_appliedShadowType && shadow.shadowQuality == m_appliedShadowQuality)
+        const auto& userData = UserData::GetInstance();
+        const auto& shadow = userData.shadowParameter;
+        const auto& vsm = userData.vsmParameter;
+        const int clampedClipmapCount = static_cast<int>(ClampVSMClipmapCount(vsm.clipmapCount));
+
+        const bool classicOrMethodChanged =
+            shadow.shadowMethod != m_appliedShadowMethod ||
+            shadow.shadowType != m_appliedShadowType ||
+            shadow.shadowQuality != m_appliedShadowQuality;
+
+        const bool vsmLayoutChanged =
+            (shadow.shadowMethod == ShadowMethod::VirtualShadowMap) &&
+            (clampedClipmapCount != m_appliedVSMClipmapCount ||
+             vsm.virtualPageDim != m_appliedVSMVirtualPageDim ||
+             vsm.physicalPool != m_appliedVSMPhysicalPool);
+
+        if (!classicOrMethodChanged && !vsmLayoutChanged)
             return;
 
+        m_appliedShadowMethod = shadow.shadowMethod;
         m_appliedShadowType = shadow.shadowType;
         m_appliedShadowQuality = shadow.shadowQuality;
+        m_appliedVSMClipmapCount = clampedClipmapCount;
+        m_appliedVSMVirtualPageDim = vsm.virtualPageDim;
+        m_appliedVSMPhysicalPool = vsm.physicalPool;
         m_bShadowLayoutDirty = true;
     }
 

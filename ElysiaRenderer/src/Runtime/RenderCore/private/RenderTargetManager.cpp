@@ -64,6 +64,17 @@ namespace ElysiaRenderer
         pRT.reset();
     }
 
+    void RenderTargetManager::DestroyRenderTexture(const std::wstring& name)
+    {
+        const auto nameHash = xxh::GetHash(name);
+        auto it = m_renderTextures.find(nameHash);
+        if (it == m_renderTextures.end())
+            return;
+
+        ReleaseRT(it->second);
+        m_renderTextures.erase(it);
+    }
+
     RenderTexture* RenderTargetManager::CreateRenderTexture(
         UINT64 width,
         UINT64 height,

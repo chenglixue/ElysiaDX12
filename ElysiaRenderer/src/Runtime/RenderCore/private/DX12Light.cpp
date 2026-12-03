@@ -9,7 +9,6 @@
 #include "../public/RenderResource.h"
 #include "../public/DX12Shadow.h"
 #include "../public/RenderTargetManager.h"
-#include "Runtime/RenderCore/Pass/public/ShadowPass.h"
 
 namespace ElysiaRenderer
 {
@@ -115,7 +114,7 @@ namespace ElysiaRenderer
             static_cast<UINT64>(resolution),
             format,
             true,
-            RenderResource::GetInstance().GetPropertyName(ShadowPass::RenderTextureIDs::ShadowRTID));
+            L"Shadow RT");
 
         auto shadowMap = std::make_unique<DX12Shadow>(m_pShadowRT->GetTexture());
         shadowMap->InitBoundSphere(boundSphereRadius);
@@ -130,9 +129,17 @@ namespace ElysiaRenderer
             m_pMainShadow = std::move(shadowMap);
         }
     }
+    void DX12DirectionLight::DestroyMainShadow()
+    {
+        m_pMainShadow.reset();
+        if (m_pShadowRT != nullptr)
+        {
+            RenderTargetManager::GetInstance().DestroyRenderTexture(L"Shadow RT");
+            m_pShadowRT = nullptr;
+        }
+    }
     RenderTexture* DX12DirectionLight::GetMainShadowRT() const noexcept
     {
-        assert(m_pMainShadow != nullptr);
         return m_pShadowRT;
     }
 

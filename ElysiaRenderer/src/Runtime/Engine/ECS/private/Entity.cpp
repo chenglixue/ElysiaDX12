@@ -4,6 +4,7 @@
 #include "Runtime/Core/public/DX12GraphicsContext.h"
 #include "Runtime/RenderCore/public/BufferManager.h"
 #include "Runtime/RenderCore/public/MeshRenderer.h"
+#include "Runtime/RenderCore/public/SceneManager.h"
 
 namespace ElysiaEngine
 {
@@ -42,6 +43,10 @@ namespace ElysiaEngine
     void Entity::OnTransformChanged()
     {
         m_IsDirty = true;
+        // Only mesh / hierarchy transforms affect the raytracing TLAS; moving a
+        // standalone light or camera entity should not trigger a TLAS rebuild.
+        if (pMeshRenderer || !m_childs.empty())
+            ElysiaRenderer::SceneManager::GetInstance().MarkTransformDirty();
         if (pAttachedCamera)
         {
             pAttachedCamera->m_transform = transform;

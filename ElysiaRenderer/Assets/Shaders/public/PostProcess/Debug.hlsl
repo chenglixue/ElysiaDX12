@@ -26,6 +26,7 @@ cbuffer PassConstant : register(b0, perPassSpace)
     Vector4 g_GridOrigin;
     Vector4 g_GridSpacing;
     Vector4 g_GridDimensions;
+    Vector4 g_ProbeScrollOffsets;
     float g_ProbeRadius;
     float4 g_RandomRotation;
     UINT g_RayDataBufferIndex;
@@ -34,6 +35,7 @@ cbuffer PassConstant : register(b0, perPassSpace)
     UINT g_ProbeStatesIndex;
     UINT g_ProbeOffsetIndexTexIndex;
     UINT g_ProbeRelocationLUTBufferIndex;
+    UINT g_CascadeDataBufferIndex;
     bool g_IsEnableGILine;
     bool g_bHideInactiveProbe;
     float g_DebugLineScale;
@@ -124,17 +126,19 @@ PSInput VS(VSInput i, UINT vertexID : SV_VertexID, uint instanceID : SV_Instance
             uint rayInProbeIdx = (vertexID / 2) % RAYS_PER_PROBE;
             uint isEndPoint = vertexID % 2; // 0 为起点，1 为终点
 
-            UINT2 probeOffsetIndexID = UINT2(probeIdx % 64, probeIdx / 64);
-            RWTexture2D<uint> g_ProbeOffsetIndexTex = ResourceDescriptorHeap[g_ProbeOffsetIndexTexIndex];
-            UINT index = g_ProbeOffsetIndexTex.Load(UINT3(probeOffsetIndexID, 0));
-            StructuredBuffer<Vector4> ProbeRelocationLUTBuffer = ResourceDescriptorHeap[
-                g_ProbeRelocationLUTBufferIndex];
-            float3 probeOffset = ProbeRelocationLUTBuffer[index];
-            float3 probeWorldPos = GetProbeWorldPosition(probeIdx,
-                                                         g_GridOrigin,
-                                                         g_GridSpacing,
-                                                         g_GridDimensions) + probeOffset;
-            // probeOffsetBuffer[probeIdx];
+            uint cascadeIndex = 0;
+            uint localProbeIdx = 0;
+            DDGIDecodeProbeIndex(probeIdx, cascadeIndex, localProbeIdx);
+            DDGICascadeData cascade = DDGILoadCascade(g_CascadeDataBufferIndex, cascadeIndex);
+            int3 probeScrollOffsets = int3(round(cascade.ScrollOffsets.xyz));
+
+            StructuredBuffer<float3> probeOffsetBuffer = ResourceDescriptorHeap[g_ProbeOffsetsIndex];
+            float3 probeOffset = probeOffsetBuffer[probeIdx];
+            float3 probeWorldPos = DDGIGetProbeWorldPosition(localProbeIdx,
+                                                             cascade.GridOrigin.xyz,
+                                                             cascade.GridSpacing.xyz,
+                                                             g_GridDimensions.xyz,
+                                                             probeScrollOffsets) + probeOffset;
 
             StructuredBuffer<GIData> GIDataBuffer = ResourceDescriptorHeap[g_GIDataBufferIndex];
             uint rayDataIdx = probeIdx * RAYS_PER_PROBE + rayInProbeIdx;
@@ -146,12 +150,9 @@ PSInput VS(VSInput i, UINT vertexID : SV_VertexID, uint instanceID : SV_Instance
 
             if (isEndPoint)
             {
-                // 根据 Distance 收缩
-                // 如果是背面碰撞 (Distance < 0)，我们可以特殊标记
                 float actualDist = abs(data.Distance);
                 finalPos += dir * actualDist * g_DebugLineScale;
 
-                // 如果撞击背面，将线段末端显示为红色或暗灰色以方便 Debug
                 if (data.Distance < 0.0f)
                 {
                     finalColor = float3(1.0f, 0.0f, 0.0f);
@@ -159,7 +160,6 @@ PSInput VS(VSInput i, UINT vertexID : SV_VertexID, uint instanceID : SV_Instance
             }
             else
             {
-                // 起点颜色可以稍微暗一点，形成渐变感
                 finalColor *= 0.2f;
             }
             o.positionCS = mul(float4(finalPos, 1.0f), viewProjMatrix);
@@ -169,23 +169,24 @@ PSInput VS(VSInput i, UINT vertexID : SV_VertexID, uint instanceID : SV_Instance
         else
         {
             o.instanceID = instanceID;
-            StructuredBuffer<float3> probeOffsetBuffer = ResourceDescriptorHeap[
-                g_ProbeOffsetsIndex];
+            StructuredBuffer<float3> probeOffsetBuffer = ResourceDescriptorHeap[g_ProbeOffsetsIndex];
 
             UINT probeIdx = instanceID;
-            // UINT2 probeOffsetIndexID = UINT2(probeIdx % 64, probeIdx / 64);
-            // RWTexture2D<uint> g_ProbeOffsetIndexTex = ResourceDescriptorHeap[g_ProbeOffsetIndexTexIndex];
-            // UINT index = g_ProbeOffsetIndexTex.Load(UINT3(probeOffsetIndexID, 0));
-            // StructuredBuffer<Vector4> ProbeRelocationLUTBuffer = ResourceDescriptorHeap[
-            //     g_ProbeRelocationLUTBufferIndex];
+            uint cascadeIndex = 0;
+            uint localProbeIdx = 0;
+            DDGIDecodeProbeIndex(probeIdx, cascadeIndex, localProbeIdx);
+            DDGICascadeData cascade = DDGILoadCascade(g_CascadeDataBufferIndex, cascadeIndex);
+            int3 probeScrollOffsets = int3(round(cascade.ScrollOffsets.xyz));
             float3 probeOffset = probeOffsetBuffer[probeIdx];
 
-            o.probeCenterWS = GetProbeWorldPosition(instanceID,
-                                                    g_GridOrigin,
-                                                    g_GridSpacing,
-                                                    g_GridDimensions) + probeOffset;
+            o.probeCenterWS = DDGIGetProbeWorldPosition(localProbeIdx,
+                                                        cascade.GridOrigin.xyz,
+                                                        cascade.GridSpacing.xyz,
+                                                        g_GridDimensions.xyz,
+                                                        probeScrollOffsets) + probeOffset;
 
-            o.positionWS = i.positionOS * g_ProbeRadius + o.probeCenterWS;
+            float radius = (cascadeIndex == 0) ? g_ProbeRadius : (g_ProbeRadius * 1.8f);
+            o.positionWS = i.positionOS * radius + o.probeCenterWS;
 
             o.positionCS = mul(float4(o.positionWS, 1.f), viewProjMatrix);
 

@@ -1,4 +1,6 @@
 #pragma once
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -16,7 +18,9 @@ namespace ElysiaRenderer
 
         void LoadHierarchy();
         void Apply();
-        void SaveDiff() const;
+        // Returns true if Saved/Config/Windows/Engine.ini was written to disk.
+        // Skips disk I/O when throttled (unless forceWrite) or when serialized content hash is unchanged.
+        bool SaveDiff(bool forceWrite = false) const;
 
         bool TryGetBool(const char* section, const char* key, bool& out) const;
         bool TryGetInt(const char* section, const char* key, int& out) const;
@@ -24,10 +28,18 @@ namespace ElysiaRenderer
     private:
         ConfigCache() = default;
 
+        static constexpr double kMinSaveIntervalSeconds = 1.0;
+
         std::unordered_map<std::string, std::string> m_scalars;
         std::unordered_map<std::string, std::vector<std::string>> m_arrays;
         std::unordered_map<std::string, std::string> m_baselineScalars;
         std::unordered_map<std::string, std::vector<std::string>> m_baselineArrays;
+
+        mutable std::string m_lastSavedContent;
+        mutable uint64_t m_lastSavedHash = 0;
+        mutable bool m_hasSavedSnapshot = false;
+        mutable bool m_hasLastSaveTime = false;
+        mutable std::chrono::steady_clock::time_point m_lastSaveTime{};
 
         bool TryGet(const char* section, const char* key, std::string& out) const;
         bool TryGetBaseline(const char* section, const char* key, std::string& out) const;

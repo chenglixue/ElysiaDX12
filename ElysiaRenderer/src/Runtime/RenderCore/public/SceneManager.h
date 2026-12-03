@@ -75,11 +75,23 @@ namespace ElysiaRenderer
         void AddEntity(std::unique_ptr<Entity> pEntity)
         {
             m_entities.emplace_back(std::move(pEntity));
+            MarkTopologyDirty();
         }
+
+        void MarkTopologyDirty() noexcept { ++m_topologyVersion; }
+        void MarkTransformDirty() noexcept { ++m_transformVersion; }
+        void MarkMaterialDirty() noexcept { ++m_materialVersion; }
+
+        uint64_t GetTopologyVersion() const noexcept { return m_topologyVersion; }
+        uint64_t GetTransformVersion() const noexcept { return m_transformVersion; }
+        uint64_t GetMaterialVersion() const noexcept { return m_materialVersion; }
 
         void SortRenderItems();
 
     private:
+        uint64_t m_topologyVersion = 1;
+        uint64_t m_transformVersion = 1;
+        uint64_t m_materialVersion = 1;
         SceneManager(const SceneManager& rhs) = delete;
         SceneManager& operator=(SceneManager& rhs) = delete;
         SceneManager(SceneManager&& rhs) = default;

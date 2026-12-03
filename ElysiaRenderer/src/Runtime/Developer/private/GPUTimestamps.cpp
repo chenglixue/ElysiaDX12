@@ -40,6 +40,8 @@ namespace ElysiaHelper
     void GPUTimestamps::GetTimeStamp(ID3D12GraphicsCommandList *pCommandList, const char *label)
     {
         uint32_t numMeasurements = (uint32_t)m_labels[m_frame].size();
+        if (numMeasurements >= MaxValuesPerFrame)
+            return;
         pCommandList->EndQuery(m_pQueryHeap, D3D12_QUERY_TYPE_TIMESTAMP, m_frame*MaxValuesPerFrame + numMeasurements);
         m_labels[m_frame].push_back(label);
     }
@@ -62,17 +64,11 @@ namespace ElysiaHelper
         std::vector<std::string> &gpuLabels = m_labels[m_frame];
 
         pTimestamps->clear();
-        pTimestamps->reserve(cpuTimeStamps.size() + gpuLabels.size());
+        pTimestamps->reserve(gpuLabels.size());
 
-        // copy CPU timestamps
-        //
-        for (uint32_t i = 0; i < cpuTimeStamps.size(); i++)
-        {
-            pTimestamps->push_back(cpuTimeStamps[i]);
-        }
-
-        // copy GPU timestamps
-        //
+        // Output only GPU pass intervals; CPU timings live in CPUFrameTiming and
+        // Total GPU Time is tracked separately in m_totalGPUTimeUs so it never
+        // leaks into per-pass categories (e.g. "Uncategorized" / "Other").
         uint32_t numMeasurements = (uint32_t)gpuLabels.size();
         if (numMeasurements > 0)
         {
@@ -89,16 +85,25 @@ namespace ElysiaHelper
 
             for (uint32_t i = 1; i < numMeasurements; i++)
             {
-                TimeStamp ts = { gpuLabels[i], float(microsecondsPerTick * (double)(pTimingsInTicks[i] - pTimingsInTicks[i-1])) };
+                const UINT64 deltaTicks = (pTimingsInTicks[i] >= pTimingsInTicks[i - 1])
+                                              ? (pTimingsInTicks[i] - pTimingsInTicks[i - 1])
+                                              : 0ull;
+                TimeStamp ts = { gpuLabels[i], float(microsecondsPerTick * (double)deltaTicks) };
                 pTimestamps->push_back(ts);
             }
 
-            // compute total
-            TimeStamp ts = { "Total GPU Time", float(microsecondsPerTick * (double)(pTimingsInTicks[numMeasurements - 1] - pTimingsInTicks[0])) };
-            pTimestamps->push_back(ts);
+            // Store total GPU frame time separately so it is never mixed into per-pass categories.
+            const UINT64 totalTicks = (pTimingsInTicks[numMeasurements - 1] >= pTimingsInTicks[0])
+                                          ? (pTimingsInTicks[numMeasurements - 1] - pTimingsInTicks[0])
+                                          : 0ull;
+            m_totalGPUTimeUs = float(microsecondsPerTick * (double)totalTicks);
 
             CD3DX12_RANGE writtenRange(0, 0);
             m_pBuffer->Unmap(0, &writtenRange);
+        }
+        else
+        {
+            m_totalGPUTimeUs = 0.0f;
         }
 
         // we always need to clear these ones

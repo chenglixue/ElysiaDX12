@@ -3,6 +3,7 @@
 #include "../public/ConfigCache.h"
 #include "../public/UserData.h"
 
+#include "Programs/public/Hash.h"
 #include "Programs/public/Helper.h"
 #include "Programs/public/Log.h"
 
@@ -228,6 +229,26 @@ namespace ElysiaRenderer
             {ShadingModel::Cloth, "Cloth"},
             {ShadingModel::Clear_Coat, "Clear Coat"},
             {ShadingModel::Two_Sided_Foliage, "Two Sided Foliage"},
+        };
+
+        const EnumName<ShadowMethod> kShadowMethods[] =
+        {
+            {ShadowMethod::ClassicShadowMap, "ClassicShadowMap"},
+            {ShadowMethod::VirtualShadowMap, "VirtualShadowMap"},
+        };
+
+        const EnumName<VSMVirtualPageDim> kVSMVirtualPageDims[] =
+        {
+            {VSMVirtualPageDim::Pages32_4K, "Pages32_4K"},
+            {VSMVirtualPageDim::Pages64_8K, "Pages64_8K"},
+            {VSMVirtualPageDim::Pages128_16K, "Pages128_16K"},
+        };
+
+        const EnumName<VSMPhysicalPoolPreset> kVSMPhysicalPoolPresets[] =
+        {
+            {VSMPhysicalPoolPreset::Pool256_2K, "Pool256_2K"},
+            {VSMPhysicalPoolPreset::Pool1024_4K, "Pool1024_4K"},
+            {VSMPhysicalPoolPreset::Pool4096_8K, "Pool4096_8K"},
         };
 
         const EnumName<ShadowType> kShadowTypes[] =
@@ -578,7 +599,25 @@ namespace ElysiaRenderer
         m_baselineScalars = m_scalars;
         m_baselineArrays = m_arrays;
 
-        LoadFile(exe / "Saved" / "Config" / "Windows" / "Engine.ini", false);
+        const std::filesystem::path savedPath = exe / "Saved" / "Config" / "Windows" / "Engine.ini";
+        LoadFile(savedPath, false);
+
+        // Seed content hash snapshot from existing Saved/Engine.ini so unchanged configs never rewrite disk.
+        m_lastSavedContent.clear();
+        m_lastSavedHash = 0;
+        m_hasSavedSnapshot = false;
+        m_hasLastSaveTime = false;
+        {
+            std::ifstream existing(savedPath, std::ios::binary);
+            if (existing.is_open())
+            {
+                std::ostringstream ss;
+                ss << existing.rdbuf();
+                m_lastSavedContent = ss.str();
+                m_lastSavedHash = static_cast<uint64_t>(xxh::GetHash(m_lastSavedContent));
+                m_hasSavedSnapshot = true;
+            }
+        }
         LoadCommandLine();
     }
 
@@ -600,11 +639,14 @@ namespace ElysiaRenderer
         data.GIParameter.enableLine = false;
         data.GIParameter.bHideInactiveProbe = false;
         data.GIParameter.bTextureVisualization = false;
+        data.GIParameter.followCamera = true;
         data.GIParameter.lineWidth = 1.f;
         data.GIParameter.normalBias = 0.f;
         data.GIParameter.viewBias = 0.f;
         data.GIParameter.probeIrradianceThreshold = 0.f;
         data.GIParameter.probeBrightnessThreshold = 0.f;
+        data.GIParameter.farCascadeScale = 3.f;
+        data.GIParameter.probeSpacing = Vector3(2.f, 2.f, 2.f);
         data.bloomParameter.debugMode = DebugDownOrUp::Down;
 
         auto warn = [](const char* section, const char* key, const std::string& text)
@@ -698,6 +740,7 @@ namespace ElysiaRenderer
         setBool("Hair", "EnableTRT", data.hairParameter.bEnableTRT);
         setFloat("Hair", "BackLit", data.hairParameter.backLit);
 
+        setEnum("Shadow", "Method", data.shadowParameter.shadowMethod, kShadowMethods);
         setEnum("Shadow", "Type", data.shadowParameter.shadowType, kShadowTypes);
         setEnum("Shadow", "Quality", data.shadowParameter.shadowQuality, kShadowQualities);
         setFloat("Shadow", "DepthBias", data.shadowParameter.shadowDepthBias);
@@ -707,6 +750,15 @@ namespace ElysiaRenderer
         setFloat("Shadow", "Distance", data.shadowParameter.shadowDistance);
         setBool("Shadow", "Enable", data.shadowParameter.EnableShadow);
         setBool("Shadow", "EnableTAA", data.shadowParameter.EnableTAA);
+
+        setInt("VSM", "ClipmapCount", data.vsmParameter.clipmapCount);
+        data.vsmParameter.clipmapCount = static_cast<int>(ClampVSMClipmapCount(data.vsmParameter.clipmapCount));
+        setEnum("VSM", "VirtualPageDim", data.vsmParameter.virtualPageDim, kVSMVirtualPageDims);
+        setEnum("VSM", "PhysicalPool", data.vsmParameter.physicalPool, kVSMPhysicalPoolPresets);
+        setFloat("VSM", "FirstLevelRadius", data.vsmParameter.firstLevelRadius);
+        setFloat("VSM", "ResolutionLodBias", data.vsmParameter.resolutionLodBias);
+        setFloat("VSM", "NormalBiasTexels", data.vsmParameter.normalBiasTexels);
+        setFloat("VSM", "MinZHalfRange", data.vsmParameter.minZHalfRange);
 
         setBool("HDR", "Enable", data.hdrParameter.IsUseHDR);
         setEnum("HDR", "Quality", data.hdrParameter.HDRLevel, kHdrQualities);
@@ -752,6 +804,7 @@ namespace ElysiaRenderer
         setBool("GI", "EnableLine", data.GIParameter.enableLine);
         setBool("GI", "HideInactiveProbe", data.GIParameter.bHideInactiveProbe);
         setBool("GI", "TextureVisualization", data.GIParameter.bTextureVisualization);
+        setBool("GI", "FollowCamera", data.GIParameter.followCamera);
         setFloat("GI", "LineWidth", data.GIParameter.lineWidth);
         setFloat("GI", "NormalBias", data.GIParameter.normalBias);
         setFloat("GI", "ViewBias", data.GIParameter.viewBias);
@@ -759,6 +812,8 @@ namespace ElysiaRenderer
         setFloat("GI", "Gamma", data.GIParameter.gamma);
         setFloat("GI", "ProbeIrradianceThreshold", data.GIParameter.probeIrradianceThreshold);
         setFloat("GI", "ProbeBrightnessThreshold", data.GIParameter.probeBrightnessThreshold);
+        setFloat("GI", "FarCascadeScale", data.GIParameter.farCascadeScale);
+        setVector("GI", "ProbeSpacing", data.GIParameter.probeSpacing);
         setVector("GI", "ProbeGroupOrigin", data.GIParameter.probeGroupOrigin);
 
         setEnum("Debug", "Mode", data.debugMode, kDebugModes);
@@ -1175,8 +1230,16 @@ namespace ElysiaRenderer
         }
     }
 
-    void ConfigCache::SaveDiff() const
+    bool ConfigCache::SaveDiff(bool forceWrite) const
     {
+        const auto now = std::chrono::steady_clock::now();
+        if (!forceWrite && m_hasLastSaveTime)
+        {
+            const double elapsedSec = std::chrono::duration<double>(now - m_lastSaveTime).count();
+            if (elapsedSec < kMinSaveIntervalSeconds)
+                return false;
+        }
+
         std::ostringstream out;
         out << "; User overrides. Only keys that differ from BaseEngine.ini + DefaultEngine.ini.\n";
         std::string currentSection;
@@ -1554,6 +1617,7 @@ namespace ElysiaRenderer
         emitBool("Hair", "EnableTRT", data.hairParameter.bEnableTRT);
         emitFloat("Hair", "BackLit", data.hairParameter.backLit);
 
+        emitEnum("Shadow", "Method", data.shadowParameter.shadowMethod, kShadowMethods);
         emitEnum("Shadow", "Type", data.shadowParameter.shadowType, kShadowTypes);
         emitEnum("Shadow", "Quality", data.shadowParameter.shadowQuality, kShadowQualities);
         emitFloat("Shadow", "DepthBias", data.shadowParameter.shadowDepthBias);
@@ -1563,6 +1627,14 @@ namespace ElysiaRenderer
         emitFloat("Shadow", "Distance", data.shadowParameter.shadowDistance);
         emitBool("Shadow", "Enable", data.shadowParameter.EnableShadow);
         emitBool("Shadow", "EnableTAA", data.shadowParameter.EnableTAA);
+
+        emitInt("VSM", "ClipmapCount", data.vsmParameter.clipmapCount);
+        emitEnum("VSM", "VirtualPageDim", data.vsmParameter.virtualPageDim, kVSMVirtualPageDims);
+        emitEnum("VSM", "PhysicalPool", data.vsmParameter.physicalPool, kVSMPhysicalPoolPresets);
+        emitFloat("VSM", "FirstLevelRadius", data.vsmParameter.firstLevelRadius);
+        emitFloat("VSM", "ResolutionLodBias", data.vsmParameter.resolutionLodBias);
+        emitFloat("VSM", "NormalBiasTexels", data.vsmParameter.normalBiasTexels);
+        emitFloat("VSM", "MinZHalfRange", data.vsmParameter.minZHalfRange);
 
         emitBool("HDR", "Enable", data.hdrParameter.IsUseHDR);
         emitEnum("HDR", "Quality", data.hdrParameter.HDRLevel, kHdrQualities);
@@ -1608,6 +1680,7 @@ namespace ElysiaRenderer
         emitBool("GI", "EnableLine", data.GIParameter.enableLine);
         emitBool("GI", "HideInactiveProbe", data.GIParameter.bHideInactiveProbe);
         emitBool("GI", "TextureVisualization", data.GIParameter.bTextureVisualization);
+        emitBool("GI", "FollowCamera", data.GIParameter.followCamera);
         emitFloat("GI", "LineWidth", data.GIParameter.lineWidth);
         emitFloat("GI", "NormalBias", data.GIParameter.normalBias);
         emitFloat("GI", "ViewBias", data.GIParameter.viewBias);
@@ -1615,6 +1688,8 @@ namespace ElysiaRenderer
         emitFloat("GI", "Gamma", data.GIParameter.gamma);
         emitFloat("GI", "ProbeIrradianceThreshold", data.GIParameter.probeIrradianceThreshold);
         emitFloat("GI", "ProbeBrightnessThreshold", data.GIParameter.probeBrightnessThreshold);
+        emitFloat("GI", "FarCascadeScale", data.GIParameter.farCascadeScale);
+        emitVector("GI", "ProbeSpacing", data.GIParameter.probeSpacing);
         emitVector("GI", "ProbeGroupOrigin", data.GIParameter.probeGroupOrigin);
 
         emitEnum("Debug", "Mode", data.debugMode, kDebugModes);
@@ -1702,13 +1777,22 @@ namespace ElysiaRenderer
             emitFloat("Camera", "Yaw", g_CameraPose.yaw);
         }
 
+        const std::string content = out.str();
+        const uint64_t contentHash = static_cast<uint64_t>(xxh::GetHash(content));
+        if (m_hasSavedSnapshot && contentHash == m_lastSavedHash && content == m_lastSavedContent)
+        {
+            m_lastSaveTime = now;
+            m_hasLastSaveTime = true;
+            return false;
+        }
+
         const std::filesystem::path saved = ExeDirectory() / "Saved" / "Config" / "Windows" / "Engine.ini";
         std::error_code ec;
         std::filesystem::create_directories(saved.parent_path(), ec);
         if (ec)
         {
             ElysiaHelper::Log::Error("Config: cannot create %s", saved.parent_path().string().c_str());
-            return;
+            return false;
         }
 
         const std::filesystem::path temp = saved.wstring() + L".tmp";
@@ -1717,16 +1801,34 @@ namespace ElysiaRenderer
             if (!file.is_open())
             {
                 ElysiaHelper::Log::Error("Config: cannot write %s", temp.string().c_str());
-                return;
+                return false;
             }
-            file << out.str();
+            file.write(content.data(), static_cast<std::streamsize>(content.size()));
+            if (!file.good())
+            {
+                ElysiaHelper::Log::Error("Config: failed writing %s", temp.string().c_str());
+                return false;
+            }
         }
 
         std::filesystem::rename(temp, saved, ec);
         if (ec)
         {
-            std::filesystem::copy_file(temp, saved, std::filesystem::copy_options::overwrite_existing, ec);
-            std::filesystem::remove(temp, ec);
+            std::error_code fallbackEc;
+            std::filesystem::copy_file(temp, saved, std::filesystem::copy_options::overwrite_existing, fallbackEc);
+            std::filesystem::remove(temp, fallbackEc);
+            if (fallbackEc)
+            {
+                ElysiaHelper::Log::Error("Config: failed replacing %s", saved.string().c_str());
+                return false;
+            }
         }
+
+        m_lastSavedContent = content;
+        m_lastSavedHash = contentHash;
+        m_hasSavedSnapshot = true;
+        m_lastSaveTime = now;
+        m_hasLastSaveTime = true;
+        return true;
     }
 }

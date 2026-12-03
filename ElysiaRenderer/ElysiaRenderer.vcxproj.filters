@@ -417,7 +417,16 @@
     <ClInclude Include="src\Runtime\RenderCore\Pass\public\RenderPassData.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="src\Runtime\RenderCore\Pass\public\ShadowPass.h">
+    <ClInclude Include="src\Runtime\RenderCore\Pass\public\IShadowTechnique.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Runtime\RenderCore\Pass\public\ClassicShadowTechnique.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Runtime\RenderCore\Pass\public\VSMShadowTechnique.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Runtime\RenderCore\Pass\public\ShadowCoordinatorPass.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\Runtime\RenderCore\Pass\public\SkyboxPass.h">
@@ -664,9 +673,6 @@
     <ClInclude Include="src\Runtime\RenderCore\Pass\public\SharpenPass.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="src\Runtime\RenderCore\Pass\public\ShadowProjectionPass.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="src\Runtime\RenderCore\public\BakeManager.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -845,7 +851,13 @@
     <ClCompile Include="src\Runtime\RenderCore\Pass\private\PreDrawPass.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="src\Runtime\RenderCore\Pass\private\ShadowPass.cpp">
+    <ClCompile Include="src\Runtime\RenderCore\Pass\private\ClassicShadowTechnique.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Runtime\RenderCore\Pass\private\VSMShadowTechnique.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Runtime\RenderCore\Pass\private\ShadowCoordinatorPass.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\Runtime\RenderCore\Pass\private\SkyboxPass.cpp">
@@ -1200,9 +1212,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\Runtime\RenderCore\Pass\private\SharpenPass.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="src\Runtime\RenderCore\Pass\private\ShadowProjectionPass.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\ThirdParty\DXTex\DirectXTexD3D12.cpp">

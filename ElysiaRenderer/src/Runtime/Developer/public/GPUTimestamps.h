@@ -21,6 +21,8 @@ namespace ElysiaHelper
         void OnBeginFrame(UINT64 gpuTicksPerSecond, std::vector<TimeStamp> *pTimestamps);
         void OnEndFrame();
 
+        float GetTotalGPUTimeUs() const noexcept { return m_totalGPUTimeUs; }
+
     private:
         const uint32_t MaxValuesPerFrame = 128;
 
@@ -29,6 +31,7 @@ namespace ElysiaHelper
 
         uint32_t m_frame = 0;
         uint32_t m_NumberOfBackBuffers = 0;
+        float    m_totalGPUTimeUs = 0.0f;
 
         std::vector<std::string> m_labels[5];
         std::vector<TimeStamp> m_cpuTimeStamps[5];

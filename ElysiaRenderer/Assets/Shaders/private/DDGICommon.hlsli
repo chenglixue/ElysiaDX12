@@ -3,7 +3,9 @@
 #include "ShadingCommon.hlsl"
 #include "private/Random.hlsl"
 
-#define PROBE_COUNT 10648
+#define DDGI_CASCADE_COUNT 2
+#define DDGI_PROBES_PER_CASCADE 5760   // 24 * 10 * 24 per cascade
+#define PROBE_COUNT (DDGI_PROBES_PER_CASCADE * DDGI_CASCADE_COUNT) // 11520 total
 #define RAYS_PER_PROBE 128
 #define DDGI_PROBE_IRRADIANCE_NUM_TEXELS 8
 #define DDGI_PROBE_DEPTH_NUM_TEXELS 16
@@ -73,6 +75,14 @@ struct AABBData
     float pad0;
     Vector3 Max;
     float pad1;
+};
+
+struct DDGICascadeData
+{
+    float4 GridOrigin;    // xyz = world-space min corner of logical cell (0,0,0)
+    float4 GridSpacing;   // xyz = probe spacing in meters
+    float4 ScrollOffsets; // xyz = cumulative integer scroll steps
+    float4 ScrollDelta;   // xyz = this frame's integer scroll delta
 };
 
 struct Reservoir
@@ -174,22 +184,96 @@ float2 GetProbeUV(uint probeIndex, float2 octUV, float3 gridDims, float probeRes
     return pixelPos * rcp(atlasSize);
 }
 
+int3 DDGIPositiveMod(int3 value, int3 modulus)
+{
+    return ((value % modulus) + modulus) % modulus;
+}
+
+void DDGIDecodeProbeIndex(uint globalProbeIndex, out uint cascadeIndex, out uint localProbeIndex)
+{
+    cascadeIndex = globalProbeIndex / DDGI_PROBES_PER_CASCADE;
+    localProbeIndex = globalProbeIndex % DDGI_PROBES_PER_CASCADE;
+}
+
+DDGICascadeData DDGILoadCascade(UINT cascadeDataBufferIndex, uint cascadeIndex)
+{
+    StructuredBuffer<DDGICascadeData> cascades = ResourceDescriptorHeap[cascadeDataBufferIndex];
+    return cascades[min(cascadeIndex, DDGI_CASCADE_COUNT - 1u)];
+}
+
 uint3 GetProbeGridCoord(uint probeIndex, Vector3 gridDimensions)
 {
+    uint3 dims = max(uint3(gridDimensions), uint3(1, 1, 1));
     uint3 gridCoord;
-    gridCoord.x = probeIndex % gridDimensions.x;
-    gridCoord.y = (probeIndex * rcp(gridDimensions.x)) % gridDimensions.y;
-    gridCoord.z = probeIndex * rcp(gridDimensions.x * gridDimensions.y);
+    gridCoord.x = probeIndex % dims.x;
+    gridCoord.y = (probeIndex / dims.x) % dims.y;
+    gridCoord.z = probeIndex / (dims.x * dims.y);
     return gridCoord;
 }
+
+// Logical grid coordinate in [0, dims-1] (camera-centered window) -> physical toroidal
+// storage coordinate in [0, dims-1] (NVIDIA RTXGI-DDGI Infinite Scrolling Volume).
+int3 DDGIGetScrollingStorageCoord(int3 logicalCoord, float3 gridDimensions, int3 scrollOffsets)
+{
+    int3 dims = max(int3(gridDimensions), int3(1, 1, 1));
+    return DDGIPositiveMod(logicalCoord + scrollOffsets, dims);
+}
+
+uint DDGIGetScrollingProbeIndex(int3 logicalCoord, float3 gridDimensions, int3 scrollOffsets)
+{
+    int3 dims = max(int3(gridDimensions), int3(1, 1, 1));
+    int3 storageCoord = DDGIGetScrollingStorageCoord(logicalCoord, gridDimensions, scrollOffsets);
+    return uint(storageCoord.x + storageCoord.y * dims.x + storageCoord.z * (dims.x * dims.y));
+}
+
+// Physical probeIndex -> current logical grid coordinate inside the scrolled window.
+int3 DDGIGetLogicalCoordFromProbeIndex(uint probeIndex, float3 gridDimensions, int3 scrollOffsets)
+{
+    int3 dims = max(int3(gridDimensions), int3(1, 1, 1));
+    int3 storageCoord = int3(GetProbeGridCoord(probeIndex, gridDimensions));
+    return DDGIPositiveMod(storageCoord - scrollOffsets, dims);
+}
+
+// Physical probeIndex -> current world-space base position (before relocation offset).
+float3 DDGIGetProbeWorldPosition(uint probeIndex,
+                                 float3 gridOrigin,
+                                 float3 gridSpacing,
+                                 float3 gridDimensions,
+                                 int3 scrollOffsets)
+{
+    int3 logicalCoord = DDGIGetLogicalCoordFromProbeIndex(probeIndex, gridDimensions, scrollOffsets);
+    return gridOrigin + float3(logicalCoord) * gridSpacing;
+}
+
+// Legacy non-scrolling overload kept for compatibility.
 float3 GetProbeWorldPosition(uint probeIndex,
                              Vector3 gridOrigin,
                              Vector3 gridSpacing,
                              Vector3 gridDimensions)
 {
-    uint3 coord = GetProbeGridCoord(probeIndex, gridDimensions);
-    // 位置 = 起点 + 索引 * 步长
-    return gridOrigin + (float3(coord) * gridSpacing);
+    return DDGIGetProbeWorldPosition(probeIndex, gridOrigin, gridSpacing, gridDimensions, int3(0, 0, 0));
+}
+
+// Returns true if this physical probe slot just entered the volume on the leading edge
+// of this frame's scroll step (so its history must be reset and traced immediately).
+bool DDGIIsScrolledProbe(uint probeIndex,
+                         float3 gridDimensions,
+                         int3 scrollOffsets,
+                         int3 scrollDelta)
+{
+    if (all(scrollDelta == 0))
+        return false;
+
+    int3 dims = max(int3(gridDimensions), int3(1, 1, 1));
+    int3 logicalCoord = DDGIGetLogicalCoordFromProbeIndex(probeIndex, gridDimensions, scrollOffsets);
+
+    bool scrolledX = (scrollDelta.x > 0 && logicalCoord.x >= dims.x - scrollDelta.x) ||
+                     (scrollDelta.x < 0 && logicalCoord.x < -scrollDelta.x);
+    bool scrolledY = (scrollDelta.y > 0 && logicalCoord.y >= dims.y - scrollDelta.y) ||
+                     (scrollDelta.y < 0 && logicalCoord.y < -scrollDelta.y);
+    bool scrolledZ = (scrollDelta.z > 0 && logicalCoord.z >= dims.z - scrollDelta.z) ||
+                     (scrollDelta.z < 0 && logicalCoord.z < -scrollDelta.z);
+    return scrolledX || scrolledY || scrolledZ;
 }
 
 float4 QuaternionFromAxisAngle(float3 axis, float angle)
@@ -362,30 +446,23 @@ float3 GetJitteredDirection(float3 meanDir,
                      localDirJittered.z * meanDir);
 }
 
+// gridOrigin is the world-space min corner of logical cell (0,0,0).
+// Returns 1.0 inside the probe volume and fades smoothly to 0.0 over 1 spacing outside.
 float DDGIGetVolumeBlendWeight(float3 positionWS,
                                float3 gridOrigin,
                                float3 gridSpacing,
-                               int3 probeScrollOffsets,
-                               float4 rotation)
+                               float3 gridDimensions)
 {
-    // Get the volume's origin and extent
-    float3 origin = gridOrigin + (probeScrollOffsets * gridSpacing);
-    float3 extent = (gridSpacing * (PROBE_COUNT - 1)) * 0.5f;
+    float3 halfExtent = gridSpacing * (gridDimensions - 1.0f) * 0.5f;
+    float3 volumeCenter = gridOrigin + halfExtent;
+    float3 delta = abs(positionWS - volumeCenter) - halfExtent;
+    if (all(delta <= 0.0f))
+        return 1.0f;
 
-    // Get the delta between the (rotated volume) and the world-space position
-    float3 position = (positionWS - origin);
-    position = abs(DDGIQuaternionRotate(position, DDGIQuaternionConjugate(rotation)));
-
-    float3 delta = position - extent;
-    if (all(delta < 0))
-        return 1.f;
-
-    // Adjust the blend weight for each axis
-    float volumeBlendWeight = 1.f;
-    volumeBlendWeight *= (1.f - saturate(delta.x * rcp(gridSpacing.x)));
-    volumeBlendWeight *= (1.f - saturate(delta.y * rcp(gridSpacing.y)));
-    volumeBlendWeight *= (1.f - saturate(delta.z * rcp(gridSpacing.z)));
-
+    float volumeBlendWeight = 1.0f;
+    volumeBlendWeight *= (1.0f - saturate(delta.x * rcp(max(gridSpacing.x, 1e-4f))));
+    volumeBlendWeight *= (1.0f - saturate(delta.y * rcp(max(gridSpacing.y, 1e-4f))));
+    volumeBlendWeight *= (1.0f - saturate(delta.z * rcp(max(gridSpacing.z, 1e-4f))));
     return volumeBlendWeight;
 }
 

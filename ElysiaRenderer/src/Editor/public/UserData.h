@@ -219,6 +219,7 @@ namespace ElysiaRenderer
         SubsurfaceScatterParameter subsurfaceScatterParameter{};
         HairParameter hairParameter{};
         ShadowParameter shadowParameter;
+        VSMParameter vsmParameter{};
 
         HDRParameter hdrParameter;
 
@@ -262,6 +263,7 @@ namespace ElysiaRenderer
                                                     subsurfaceScatterParameter,
                                                     hairParameter,
                                                     shadowParameter,
+                                                    vsmParameter,
                                                     hdrParameter,
                                                     aoParameter,
                                                     GIParameter,
@@ -284,5 +286,5 @@ namespace ElysiaRenderer
 
     void DeSerializeUserData();
 
-    void SerializeUserData();
+    bool SerializeUserData(bool forceWrite = false);
 }

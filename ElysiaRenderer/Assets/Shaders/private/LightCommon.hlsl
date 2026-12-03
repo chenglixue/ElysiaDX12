@@ -7,7 +7,6 @@
 #include "ShadingModel.hlsl"
 #include "LightAccumulator.hlsl"
 #include "AmbientCubemap.hlsl"
-#include "ShadowCommon.hlsl"
 #include "Light.hlsl"
 
 struct FLightingSplit
@@ -29,34 +28,19 @@ FLightAccumulator AccumulateDynamicLighting(FInputParams inputData,
     float3 L = lightData.toLight;
     float3 MaskedLightColor = lightData.color * lightData.intensity;
 
-    // float shadow = SunShadowVisibility(inputData.PositionWS,
-    //                                    inputData.ScreenUV,
-    //                                    inputData.ScreenSize,
-    //                                    g_ShadowRadius,
-    //                                    shadowSize,
-    //                                    shadowMatrix,
-    //                                    inputData.SobelSqeuence);
+    // Single unified shadow-mask contract (R8_UNORM): lighting never samples raw shadow maps
+    // directly. For Preintegrated_Skin, Option 2 folds light-space thickness transmission into
+    // ShadowMaskRT during shadow projection.
+    float shadowMask = SampleTexture2D(g_ShadowMaskTexIndex, inputData.ScreenUV, ClampLinearSampler).r;
+    if (!g_EnableShadow)
+        shadowMask = 1.f;
 
-    float4 posLS = mul(float4(inputData.PositionWS, 1.f), shadowMatrix);
-    posLS.xyz /= posLS.w;
-    float castShadow = SampleTexture2D(ShadowTexIndex, posLS.xy * float2(0.5f, -0.5f) + 0.5f, ClampPointSampler).r;
-    float lightPosZ = posLS.z;
-    float thicknessInLight = max(0.f, lightPosZ - castShadow);
-    float transmissionAttenuation = saturate(exp(-thicknessInLight * g_ScatterRadius));
-
-    float3 distortedLight = normalize(L + N * g_TransmissionEdgeGlow);
-    float phaseFunction = pow(saturate(dot(V, -distortedLight)), max(1.f, rcp(g_TransmissionRange + 1e-2))) *
-                          g_TransmissionScale;
-    float backfaceLambert = saturate(dot(-L, N));
-
-    float shadow = SampleTexture2D(g_ShadowMaskTexIndex, inputData.ScreenUV, ClampLinearSampler);
+    float surfaceShadow = shadowMask;
     if (GBufferData.ShadingModelID == Shading_Model_ID_Preintegrated_Skin)
     {
-        shadow = lerp(GBufferData.CustomData.rgb, 1, shadow);
+        surfaceShadow = lerp(GBufferData.CustomData.r, 1.f, shadowMask);
     }
-    if (!g_EnableShadow)
-        shadow = 1;
-    Shadow.SurfaceShadow = AO * shadow;
+    Shadow.SurfaceShadow = AO * surfaceShadow;
 
     FDirectLighting directLight = (FDirectLighting)0;
     float NoL = saturate(dot(N, L));
@@ -74,11 +58,15 @@ FLightAccumulator AccumulateDynamicLighting(FInputParams inputData,
                               Shadow.SurfaceShadow * MaskedLightColor);
     if (GBufferData.ShadingModelID == Shading_Model_ID_Preintegrated_Skin)
     {
+        float3 distortedLight = normalize(L + N * g_TransmissionEdgeGlow);
+        float phaseFunction = pow(saturate(dot(V, -distortedLight)), max(1.f, rcp(g_TransmissionRange + 1e-2))) *
+                              g_TransmissionScale;
+        float backfaceLambert = saturate(dot(-L, N));
         LightAccumulator_AddSplit(o,
                                   directLight.Transmission,
                                   0,
                                   directLight.Transmission,
-                                  MaskedLightColor * transmissionAttenuation * phaseFunction * backfaceLambert);
+                                  MaskedLightColor * shadowMask * phaseFunction * backfaceLambert);
     }
 
     // o.TotalLight = transmissionAttenuation;

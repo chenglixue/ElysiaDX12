@@ -210,6 +210,10 @@ namespace ElysiaRenderer
             delete pUpload;
         }
         m_uploads.clear();
+        m_cachedTopologyVersion = 0;
+        m_cachedTransformVersion = 0;
+        m_cachedMaterialVersion = 0;
+        m_cachedItemCount = 0;
     }
 
     void GBufferPass::Configure()
@@ -237,7 +241,8 @@ namespace ElysiaRenderer
         m_pCamera = context.pCamera;
         m_pGPUTimer = context.pGPUTimer;
 
-        const UINT itemCount = std::min(static_cast<UINT>(context.renderList.size()), Max_RenderItem_Count);
+        const auto& renderList = context.GetRenderList();
+        const UINT itemCount = std::min(static_cast<UINT>(renderList.size()), Max_RenderItem_Count);
         if (!m_pCamera)
         {
             m_renderCount = 0;
@@ -270,7 +275,7 @@ namespace ElysiaRenderer
             return;
         }
 
-        UploadSceneData(context.renderList, itemCount);
+        UploadSceneData(renderList, itemCount);
 
         const bool useHiZ = UserData::GetInstance().EnableHIZ && !m_isFirstFrame && m_pHIZTex != nullptr;
 
@@ -280,7 +285,7 @@ namespace ElysiaRenderer
         DrawGBufferPass(context, itemCount, /*clearTargets=*/true, /*counterOffsetBytes=*/0u);
 
         // Rebuild current-frame Hi-Z from Pass 1 depth.
-        BuildHiZ();
+        BuildHiZ("Pass 1");
 
         // Pass 2: Re-test ONLY objects occluded in Pass 1 against fresh current-frame Hi-Z,
         // and draw newly disoccluded objects without clearing GBuffer/Depth.
@@ -291,7 +296,7 @@ namespace ElysiaRenderer
             DrawGBufferPass(context, itemCount, /*clearTargets=*/false, /*counterOffsetBytes=*/2u * sizeof(UINT));
 
             // Refresh Hi-Z with Pass 1 + Pass 2 complete depth for next frame's Pass 1 and DebugPass.
-            BuildHiZ();
+            BuildHiZ("Pass 2");
         }
 
         // Transition GBuffers & Depth for downstream passes.
@@ -536,9 +541,31 @@ namespace ElysiaRenderer
 
     void GBufferPass::UploadSceneData(const std::vector<RenderItem>& renderItems, UINT itemCount)
     {
+        const auto& scene = SceneManager::GetInstance();
+        const uint64_t topologyVersion = scene.GetTopologyVersion();
+        const uint64_t transformVersion = scene.GetTransformVersion();
+        const uint64_t materialVersion = scene.GetMaterialVersion();
+
+        // Granular dirty checks backed by SceneManager epoch counters:
+        // - Static frame: skip all 3 GPU uploads, CPU packing, memcpy, and barriers.
+        // - Material edit only: upload MeshData only.
+        // - Transform edit only: upload MeshData + AABB only (IndirectCommands unchanged).
+        // - Topology / first frame: upload all 3 buffers.
+        const bool needIndirectUpload = (m_cachedTopologyVersion != topologyVersion) ||
+                                        (m_cachedItemCount != itemCount);
+        const bool needAABBUpload = needIndirectUpload ||
+                                    (m_cachedTransformVersion != transformVersion);
+        const bool needMeshUpload = needAABBUpload ||
+                                    (m_cachedMaterialVersion != materialVersion);
+
+        if (!needMeshUpload)
+            return;
+
         m_meshDatas.clear();
-        m_indirectCommands.clear();
-        m_aabbDatas.clear();
+        if (needIndirectUpload)
+            m_indirectCommands.clear();
+        if (needAABBUpload)
+            m_aabbDatas.clear();
 
         const UINT meshDataBufferIndex = m_pMeshDataBuffer->GetResourceHeapIndex();
         for (UINT i = 0; i < itemCount; ++i)
@@ -582,70 +609,95 @@ namespace ElysiaRenderer
                 .padding = Vector2::Zero
             });
 
-            IndirectCommand indirectCommand{};
-            indirectCommand.pushConstants =
+            if (needIndirectUpload)
             {
-                .meshDataBufferIndex = meshDataBufferIndex,
-                .meshDataIndex = i
-            };
-            if (renderItem.pAssociatedEntity && renderItem.pAssociatedEntity->pMeshRenderer &&
-                renderItem.pAssociatedEntity->pMeshRenderer->m_pModel)
-            {
-                const auto& model = *renderItem.pAssociatedEntity->pMeshRenderer->m_pModel;
-                indirectCommand.vertexBufferView = model.vertexBufferView;
-                indirectCommand.indexBufferView = model.indexBufferView;
+                IndirectCommand indirectCommand{};
+                indirectCommand.pushConstants =
+                {
+                    .meshDataBufferIndex = meshDataBufferIndex,
+                    .meshDataIndex = i
+                };
+                if (renderItem.pAssociatedEntity && renderItem.pAssociatedEntity->pMeshRenderer &&
+                    renderItem.pAssociatedEntity->pMeshRenderer->m_pModel)
+                {
+                    const auto& model = *renderItem.pAssociatedEntity->pMeshRenderer->m_pModel;
+                    indirectCommand.vertexBufferView = model.vertexBufferView;
+                    indirectCommand.indexBufferView = model.indexBufferView;
+                }
+                indirectCommand.drawArguments = D3D12_DRAW_INDEXED_ARGUMENTS
+                {
+                    .IndexCountPerInstance = renderItem.indexCount,
+                    .InstanceCount = 1,
+                    .StartIndexLocation = renderItem.startIndex,
+                    .BaseVertexLocation = static_cast<INT>(renderItem.baseVertex),
+                    .StartInstanceLocation = 0,
+                };
+                m_indirectCommands.emplace_back(indirectCommand);
             }
-            indirectCommand.drawArguments = D3D12_DRAW_INDEXED_ARGUMENTS
-            {
-                .IndexCountPerInstance = renderItem.indexCount,
-                .InstanceCount = 1,
-                .StartIndexLocation = renderItem.startIndex,
-                .BaseVertexLocation = static_cast<INT>(renderItem.baseVertex),
-                .StartInstanceLocation = 0,
-            };
-            m_indirectCommands.emplace_back(indirectCommand);
 
-            AABBInstanceData aabbData{};
-            if (renderItem.pAssociatedEntity)
+            if (needAABBUpload)
             {
-                const auto worldAABB = renderItem.pAssociatedEntity->GetWorldAABB();
-                aabbData.Min = worldAABB.Center - worldAABB.Extents;
-                aabbData.Max = worldAABB.Center + worldAABB.Extents;
+                AABBInstanceData aabbData{};
+                if (renderItem.pAssociatedEntity)
+                {
+                    const auto worldAABB = renderItem.pAssociatedEntity->GetWorldAABB();
+                    aabbData.Min = worldAABB.Center - worldAABB.Extents;
+                    aabbData.Max = worldAABB.Center + worldAABB.Extents;
+                }
+                m_aabbDatas.emplace_back(aabbData);
             }
-            m_aabbDatas.emplace_back(aabbData);
         }
 
-        const size_t meshBytes = static_cast<size_t>(itemCount) * sizeof(MeshData);
-        const size_t cmdBytes = static_cast<size_t>(itemCount) * sizeof(IndirectCommand);
-        const size_t aabbBytes = static_cast<size_t>(itemCount) * sizeof(AABBInstanceData);
+        std::vector<DX12BufferUpload*> activeUploads;
+        activeUploads.reserve(3);
 
+        const size_t meshBytes = static_cast<size_t>(itemCount) * sizeof(MeshData);
         m_uploads[0]->buffer = m_pMeshDataBuffer;
         m_uploads[0]->bufferDataSize = meshBytes;
         memcpy(m_uploads[0]->pBufferData.get(), m_meshDatas.data(), meshBytes);
-
-        m_uploads[1]->buffer = m_pAllIndirectCommandsBuffer;
-        m_uploads[1]->bufferDataSize = cmdBytes;
-        memcpy(m_uploads[1]->pBufferData.get(), m_indirectCommands.data(), cmdBytes);
-
-        m_uploads[2]->buffer = m_pAABBBuffer;
-        m_uploads[2]->bufferDataSize = aabbBytes;
-        memcpy(m_uploads[2]->pBufferData.get(), m_aabbDatas.data(), aabbBytes);
-
         m_pCommand->AddBarrier(*m_pMeshDataBuffer, D3D12_RESOURCE_STATE_COPY_DEST, false);
-        m_pCommand->AddBarrier(*m_pAllIndirectCommandsBuffer, D3D12_RESOURCE_STATE_COPY_DEST, false);
-        m_pCommand->AddBarrier(*m_pAABBBuffer, D3D12_RESOURCE_STATE_COPY_DEST);
+        activeUploads.push_back(m_uploads[0]);
 
-        BufferManager::GetInstance().UploadBufferData(m_pCommand, m_uploads);
+        if (needIndirectUpload)
+        {
+            const size_t cmdBytes = static_cast<size_t>(itemCount) * sizeof(IndirectCommand);
+            m_uploads[1]->buffer = m_pAllIndirectCommandsBuffer;
+            m_uploads[1]->bufferDataSize = cmdBytes;
+            memcpy(m_uploads[1]->pBufferData.get(), m_indirectCommands.data(), cmdBytes);
+            m_pCommand->AddBarrier(*m_pAllIndirectCommandsBuffer, D3D12_RESOURCE_STATE_COPY_DEST, false);
+            activeUploads.push_back(m_uploads[1]);
+        }
+
+        if (needAABBUpload)
+        {
+            const size_t aabbBytes = static_cast<size_t>(itemCount) * sizeof(AABBInstanceData);
+            m_uploads[2]->buffer = m_pAABBBuffer;
+            m_uploads[2]->bufferDataSize = aabbBytes;
+            memcpy(m_uploads[2]->pBufferData.get(), m_aabbDatas.data(), aabbBytes);
+            m_pCommand->AddBarrier(*m_pAABBBuffer, D3D12_RESOURCE_STATE_COPY_DEST, false);
+            activeUploads.push_back(m_uploads[2]);
+        }
+        m_pCommand->FlushBarrier();
+
+        BufferManager::GetInstance().UploadBufferData(m_pCommand, activeUploads);
 
         m_pCommand->AddBarrier(*m_pMeshDataBuffer,
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                                false);
-        m_pCommand->AddBarrier(*m_pAllIndirectCommandsBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
-        m_pCommand->AddBarrier(*m_pAABBBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (needIndirectUpload)
+            m_pCommand->AddBarrier(*m_pAllIndirectCommandsBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
+        if (needAABBUpload)
+            m_pCommand->AddBarrier(*m_pAABBBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
+        m_pCommand->FlushBarrier();
+
+        m_cachedTopologyVersion = topologyVersion;
+        m_cachedTransformVersion = transformVersion;
+        m_cachedMaterialVersion = materialVersion;
+        m_cachedItemCount = itemCount;
     }
 
-    void GBufferPass::BuildHiZ()
+    void GBufferPass::BuildHiZ(const char* passTag)
     {
         if (!m_pHIZTex || !m_pCameraDepthRT)
             return;
@@ -653,11 +705,11 @@ namespace ElysiaRenderer
         m_pCommand->AddBarrier(m_pCameraDepthRT,
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
                                D3D12_RESOURCE_STATE_DEPTH_READ);
-        CopyDepth();
-        DoHIZ();
+        CopyDepth(passTag);
+        DoHIZ(passTag);
     }
 
-    void GBufferPass::CopyDepth()
+    void GBufferPass::CopyDepth(const char* passTag)
     {
         auto passID = CS_GBuffer_COPY_DEPTH;
         auto& passData = m_pMaterial->GetPassData(passID);
@@ -688,10 +740,11 @@ namespace ElysiaRenderer
                                  1);
             m_pCommand->AddUAVBarrier(m_pHIZTex);
         }
-        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("GBuffer/") + passName).c_str());
+        const std::string label = std::string("GBuffer/") + passName + " (" + passTag + ")";
+        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), label.c_str());
     }
 
-    void GBufferPass::DoHIZ()
+    void GBufferPass::DoHIZ(const char* passTag)
     {
         auto passID = CS_GBuffer_HIZ;
         auto& passData = m_pMaterial->GetPassData(passID);
@@ -737,7 +790,8 @@ namespace ElysiaRenderer
         m_pCommand->AddBarrier(m_pHIZTex,
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("GBuffer/") + passName).c_str());
+        const std::string label = std::string("GBuffer/") + passName + " (" + passTag + ")";
+        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), label.c_str());
     }
 
     void GBufferPass::ClearCounterBuffer()

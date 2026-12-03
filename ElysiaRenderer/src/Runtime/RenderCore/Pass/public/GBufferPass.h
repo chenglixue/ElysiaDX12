@@ -197,6 +197,10 @@ namespace ElysiaRenderer
 
         RenderTexture* m_pHIZTex = nullptr;
         bool m_isFirstFrame = true;
+        uint64_t m_cachedTopologyVersion = 0;
+        uint64_t m_cachedTransformVersion = 0;
+        uint64_t m_cachedMaterialVersion = 0;
+        UINT m_cachedItemCount = 0;
         ComPtr<ID3D12CommandSignature> m_pCommandSignature;
         ComPtr<ID3D12CommandSignature> m_pDispatchCommandSignature;
 
@@ -211,9 +215,9 @@ namespace ElysiaRenderer
         void UpdateTAAMatrices();
         void UploadSceneData(const std::vector<RenderItem>& renderItems, UINT itemCount);
 
-        void BuildHiZ();
-        void CopyDepth();
-        void DoHIZ();
+        void BuildHiZ(const char* passTag);
+        void CopyDepth(const char* passTag);
+        void DoHIZ(const char* passTag);
 
         void ClearCounterBuffer();
         static std::vector<Vector4> ExtractFrustumPlanes(const Matrix& viewProj);

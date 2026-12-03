@@ -144,6 +144,7 @@ namespace ElysiaRenderer
         Entity* ptr = pEntity.get();
 
         m_entities.emplace_back(std::move(pEntity));
+        MarkTopologyDirty();
         return ptr;
     }
     std::unique_ptr<Entity> SceneManager::CreateEntity(
@@ -493,7 +494,10 @@ namespace ElysiaRenderer
                                    return candidate.get() == pEntity;
                                });
         if (it != m_entities.end())
+        {
             m_entities.erase(it);
+            MarkTopologyDirty();
+        }
 
         if (CameraManager::GetInstance().GetMainCamera())
             CollectRenderItems();
@@ -564,6 +568,7 @@ namespace ElysiaRenderer
             CollectRenderItem(pEntity, viewFrustum);
         }
         SortRenderItems();
+        MarkTopologyDirty();
     }
     void SceneManager::CollectRenderItem(const std::unique_ptr<Entity>& pEntity,
                                          BoundingFrustum& cameraFrustum)
@@ -617,6 +622,8 @@ namespace ElysiaRenderer
         // pointers; drop them before the entities are destroyed.
         SelectionManager::GetInstance().Clear();
         m_entities.clear();
+        renderList.clear();
+        MarkTopologyDirty();
     }
 
     void SceneManager::UpdateEntities()

@@ -14,10 +14,10 @@
 #include "../public/BufferManager.h"
 #include "../public/LightManager.h"
 #include "../public/CameraManager.h"
+#include "../public/SceneManager.h"
 
 #include "Runtime/RenderCore/Pass/public/RenderPassData.h"
 #include "Runtime/RenderCore/Pass/public/PreDrawPass.h"
-#include "Runtime/RenderCore/Pass/public/ShadowPass.h"
 #include "Runtime/RenderCore/Pass/public/GBufferPass.h"
 #include "Runtime/RenderCore/Pass/public/AOPass.h"
 #include "Runtime/RenderCore/Pass/public/OpaquePass.h"
@@ -41,7 +41,7 @@
 #include "Runtime/RenderCore/Pass/public/SkyboxPass.h"
 #include "Runtime/RenderCore/Pass/public/TAAPass.h"
 #include "Runtime/Engine/ECS/public/Entity.h"
-#include "Runtime/RenderCore/Pass/public/ShadowProjectionPass.h"
+#include "Runtime/RenderCore/Pass/public/ShadowCoordinatorPass.h"
 #include "Runtime/RenderCore/Pass/public/SSSRPass.h"
 #include "Runtime/RenderCore/Pass/public/SSGIPass.h"
 #include "Runtime/RenderCore/public/PSOManager.h"
@@ -76,30 +76,30 @@ namespace ElysiaRenderer
         InitPSOHelpers();
 
         m_passes.clear();
+        m_passNames.clear();
 
-        AddPass<PreDrawPass>();
-        AddPass<BakePass>();
-        AddPass<ShadowPass>();
-        AddPass<GIPass>();
-        AddPass<GBufferPass>();
-        AddPass<AOPass>();
-        AddPass<ShadowProjectionPass>();
-        AddPass<OpaquePass>();
-        AddPass<SkyboxPass>();
-        AddPass<SSGIPass>();
-        AddPass<SSSRPass>();
-        AddPass<TAAPass>();
-        AddPass<BloomPass>();
-        AddPass<AutoExposurePass>();
-        AddPass<LocalExposureFusionPass>();
-        AddPass<TonemapPass>();
-        AddPass<SharpenPass>();
-        AddPass<SelectionOutlinePass>();
-        AddPass<DebugPass>();
-        AddPass<AutoExposureVisualizePass>();
-        AddPass<LocalExposureVisualizePass>();
-        AddPass<UIPass>();
-        AddPass<FinalBlitPass>();
+        AddPass<PreDrawPass>("PreDraw");
+        AddPass<BakePass>("Bake");
+        AddPass<GIPass>("GI");
+        AddPass<GBufferPass>("GBuffer");
+        AddPass<AOPass>("AO");
+        AddPass<ShadowCoordinatorPass>("Shadow");
+        AddPass<OpaquePass>("Lighting");
+        AddPass<SkyboxPass>("Skybox");
+        AddPass<SSGIPass>("SSGI");
+        AddPass<SSSRPass>("SSSR");
+        AddPass<TAAPass>("TAAU");
+        AddPass<BloomPass>("Bloom");
+        AddPass<AutoExposurePass>("Auto Exposure");
+        AddPass<LocalExposureFusionPass>("Local Exposure Fusion");
+        AddPass<TonemapPass>("Tonemap");
+        AddPass<SharpenPass>("Sharpen");
+        AddPass<SelectionOutlinePass>("Selection Outline");
+        AddPass<DebugPass>("Debug");
+        AddPass<AutoExposureVisualizePass>("Auto Exposure Vis");
+        AddPass<LocalExposureVisualizePass>("Local Exposure Vis");
+        AddPass<UIPass>("UI (ImGui)");
+        AddPass<FinalBlitPass>("Final Blit");
     }
 
     void Renderer::OnCreateWindowSizeDependentResources(SwapChain* pSwapChain,
@@ -225,41 +225,59 @@ namespace ElysiaRenderer
         }
     }
 
-    void Renderer::OnRender(ElysiaEngine::FrameContext frameContext)
+    void Renderer::OnRender(ElysiaEngine::FrameContext& frameContext, CPUFrameTiming* pCpuTiming)
     {
-        static LARGE_INTEGER frequency = {};
-        if (frequency.QuadPart == 0)
         {
-            QueryPerformanceFrequency(&frequency);
+            const double t0 = QueryTimeMicroseconds();
+            LightManager::GetInstance().Update(frameContext);
+            if (LightManager::GetInstance().ConsumeShadowLayoutDirty())
+            {
+                RefreshShadowDependentResources();
+                OnUpdateDisplayDependentResources(nullptr);
+                LightManager::GetInstance().UpdateMainShadowTransform(frameContext);
+            }
+            if (pCpuTiming)
+                pCpuTiming->lightUpdateUs += static_cast<float>(QueryTimeMicroseconds() - t0);
         }
-        QueryPerformanceCounter(&cpuStart);
 
-        LightManager::GetInstance().Update(frameContext);
-        if (LightManager::GetInstance().ConsumeShadowLayoutDirty())
+        // Config persistence is no longer written synchronously every frame;
+        // it saves on explicit Ctrl+S (File -> Save) and application exit.
+
         {
-            OnUpdateDisplayDependentResources(nullptr);
-            RefreshShadowDependentResources();
+            const double t0 = QueryTimeMicroseconds();
+            OnUpdateConstantBuffer(frameContext.GetRenderList());
+            if (pCpuTiming)
+                pCpuTiming->updateConstBufUs += static_cast<float>(QueryTimeMicroseconds() - t0);
         }
-        SerializeUserData();
-
-        OnUpdateConstantBuffer(frameContext.renderList);
-
-        QueryPerformanceCounter(&cpuEnd);
-        float elapsedUs = (float)((cpuEnd.QuadPart - cpuStart.QuadPart) * 1000000 / frequency.QuadPart);
-        m_pGPUTimer->GetTimeStampUser({"CPU/RenderPrepare", elapsedUs});
 
         frameContext.pGPUTimer = m_pGPUTimer.get();
 
-        UINT64 gpuTicksPerSecond;
-        m_pDevice->GetDirectQueue()->GetTimestampFrequency(&gpuTicksPerSecond);
-        m_pGPUTimer->OnBeginFrame(gpuTicksPerSecond, &m_TimeStamps);
-        m_pGPUTimer->GetTimeStamp(m_pGraphicsContext->GetCommandList(), "Begin Frame");
-
-        for (auto& pass : m_passes)
         {
+            const double t0 = QueryTimeMicroseconds();
+            UINT64 gpuTicksPerSecond = 0;
+            m_pDevice->GetDirectQueue()->GetTimestampFrequency(&gpuTicksPerSecond);
+            m_pGPUTimer->OnBeginFrame(gpuTicksPerSecond, &m_TimeStamps);
+            m_pGPUTimer->GetTimeStamp(m_pGraphicsContext->GetCommandList(), "Begin Frame");
+            if (pCpuTiming)
+                pCpuTiming->gpuTimerReadbackUs += static_cast<float>(QueryTimeMicroseconds() - t0);
+        }
+
+        if (pCpuTiming)
+            pCpuTiming->passRecordUs.reserve(m_passes.size());
+
+        for (size_t i = 0; i < m_passes.size(); ++i)
+        {
+            auto& pass = m_passes[i];
+            const double t0 = pCpuTiming ? QueryTimeMicroseconds() : 0.0;
             if (auto* autoExposure = dynamic_cast<AutoExposurePass*>(pass.get()))
                 autoExposure->EnsureInitialExposure();
             pass->Render(frameContext);
+            if (pCpuTiming)
+            {
+                const float passUs = static_cast<float>(QueryTimeMicroseconds() - t0);
+                pCpuTiming->recordPassesTotalUs += passUs;
+                pCpuTiming->passRecordUs.push_back({m_passNames[i], passUs});
+            }
         }
 
         m_pGPUTimer->OnEndFrame();
@@ -268,14 +286,16 @@ namespace ElysiaRenderer
 
     void Renderer::OnDestory()
     {
+        m_cachedTopologyVersion = 0;
+        m_cachedTransformVersion = 0;
         m_pGPUTimer->OnDestroy();
     }
 
     void Renderer::PrecacheKeywordCombinations()
     {
         // Shadow quality / type select shader keywords (SHADOW_QUALITY_* and
-        // HARD_SHADOW / SOFT_SHADOW) consumed by OpaquePass, ShadowPass and
-        // ShadowProjectionPass. Setup() only resolves the *currently selected*
+        // HARD_SHADOW / SOFT_SHADOW) consumed by ShadowCoordinatorPass's active
+        // shadow technique (e.g., ClassicShadowTechnique). Setup() only resolves the
         // combination, so switching these settings at runtime used to create the
         // missing PSOs synchronously inside a frame and hitch. Warm every
         // combination here instead - still inside the precache batch, so the
@@ -327,24 +347,31 @@ namespace ElysiaRenderer
 
     void Renderer::OnUpdateConstantBuffer(std::vector<ElysiaRenderer::RenderItem>& renderList)
     {
+        const auto& scene = SceneManager::GetInstance();
+        const uint64_t topologyVersion = scene.GetTopologyVersion();
+        const uint64_t transformVersion = scene.GetTransformVersion();
+
+        // O(1) static-frame fast path: skip iterating all RenderItems when neither
+        // scene topology nor any mesh/hierarchy transform has changed.
+        if (m_cachedTopologyVersion == topologyVersion &&
+            m_cachedTransformVersion == transformVersion)
+        {
+            return;
+        }
+
         for (auto& ri : renderList)
         {
             Entity* entity = ri.pAssociatedEntity;
             if (!entity)
                 continue;
 
-            if (entity->IsDirty())
-            {
-                ri.NumFramesDirty = NUM_FRAMES_IN_FLIGHT;
-                entity->ClearDirty();
-            }
-
-            if (ri.NumFramesDirty > 0)
-            {
-                ri.worldMatrix = entity->transform.GetWorldMatrix();
-
-                ri.NumFramesDirty --;
-            }
+            ri.worldMatrix = entity->transform.GetWorldMatrix();
+            entity->UpdateWorldAABB();
+            entity->ClearDirty();
+            ri.NumFramesDirty = 0;
         }
+
+        m_cachedTopologyVersion = topologyVersion;
+        m_cachedTransformVersion = transformVersion;
     }
 }

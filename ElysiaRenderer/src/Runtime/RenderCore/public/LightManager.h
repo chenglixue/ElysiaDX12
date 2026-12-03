@@ -48,6 +48,7 @@ namespace ElysiaRenderer
         DX12Shadow* GetMainShadow();
         RenderTexture* GetMainShadowRT() const;
         bool ConsumeShadowLayoutDirty();
+        void UpdateMainShadowTransform(const ElysiaEngine::FrameContext& context);
 
     private:
         static std::unique_ptr<LightManager> m_instance;
@@ -58,8 +59,12 @@ namespace ElysiaRenderer
         UINT64 m_frameIndex;
 
         std::unique_ptr<DX12DirectionLight> m_pMainLight = nullptr;
+        ShadowMethod m_appliedShadowMethod = ShadowMethod::ClassicShadowMap;
         ShadowType m_appliedShadowType = ShadowType::Soft;
         ShadowQuality m_appliedShadowQuality = ShadowQuality::VeryHigh;
+        int m_appliedVSMClipmapCount = 4;
+        VSMVirtualPageDim m_appliedVSMVirtualPageDim = VSMVirtualPageDim::Pages32_4K;
+        VSMPhysicalPoolPreset m_appliedVSMPhysicalPool = VSMPhysicalPoolPreset::Pool256_2K;
         bool m_bShadowLayoutDirty = false;
 
         void CreatMainLight();

@@ -158,6 +158,6 @@ namespace ElysiaRenderer
         DoVisualizeHDR();
 
         if (m_pGPUTimer)
-            m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "AutoExposureVisualize");
+            m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "Auto Exposure/Visualize");
     }
 }

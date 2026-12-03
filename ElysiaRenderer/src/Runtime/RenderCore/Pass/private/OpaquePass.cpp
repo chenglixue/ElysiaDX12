@@ -2,8 +2,6 @@
 #include "../public/OpaquePass.h"
 
 #include "../public/GIPass.h"
-#include "../public/ShadowPass.h"
-#include "../public/ShadowProjectionPass.h"
 #include "Editor/public/UserData.h"
 #include "Programs/public/PIXHelper.h"
 #include "Programs/public/SobolSequenceGenerator.h"
@@ -112,6 +110,15 @@ namespace ElysiaRenderer
         m_pMaterial->SetFloat3(GIPass::ShaderIDs::g_GridSpacing,
                                GIPass::m_gridSpacing,
                                passID);
+        m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_ProbeScrollOffsets,
+                               Vector4(static_cast<float>(GIPass::m_probeScrollOffsets.x),
+                                       static_cast<float>(GIPass::m_probeScrollOffsets.y),
+                                       static_cast<float>(GIPass::m_probeScrollOffsets.z),
+                                       0.f),
+                               passID);
+        m_pMaterial->SetUINT(GIPass::ShaderIDs::g_CascadeDataBufferIndex,
+                             GIPass::m_pCascadeDataBuffer->GetResourceHeapIndex(),
+                             passID);
         m_pMaterial->SetUINT(GIPass::ShaderIDs::g_IrradianceTexIndex,
                              GIPass::m_pIrradianceRT->GetResourceHeapIndex(),
                              passID);
@@ -135,9 +142,9 @@ namespace ElysiaRenderer
         m_pMaterial->SetFloat3(ShaderIDs::g_AmbientTint,
                                UserData::GetInstance().AmbientCubemapTint,
                                passID);
-        // m_pMaterial->SetUInt(GIPass::ShaderIDs::g_ProbeOffsetsIndex,
-        //                      GIPass::m_pProbeOffsetBuffer->GetResourceHeapIndex(),
-        //                      passID);
+        m_pMaterial->SetUINT(GIPass::ShaderIDs::g_ProbeOffsetsIndex,
+                             GIPass::m_pProbeOffsetBuffer->GetResourceHeapIndex(),
+                             passID);
         m_pMaterial->SetUINT(GIPass::ShaderIDs::g_ProbeStatesIndex,
                              GIPass::m_pProbeStateBuffer->GetResourceHeapIndex(),
                              passID);
@@ -181,9 +188,10 @@ namespace ElysiaRenderer
         }
         m_pMaterial->SetUINT(ShaderIDs::g_DebugMode,
                              static_cast<UINT>(UserData::GetInstance().debugMode));
+        RenderTexture* pShadowMaskRT =
+            RenderPassResourceManager::GetInstance().Get<ShadowData>().pShadowMaskRT;
         m_pMaterial->SetUINT(ShaderIDs::g_ShadowMaskTexIndex,
-                             ShadowProjectionPass::m_pShadowMaskRTs[ShadowProjectionPass::m_writeIndex]->
-                             GetSRVResourceHeapIndex(),
+                             pShadowMaskRT ? pShadowMaskRT->GetSRVResourceHeapIndex() : 0u,
                              passID);
         m_pMaterial->SetUINT(ShaderIDs::g_PreIntegrateSSSLUTIndex,
                              m_PreIntegrateSSSLUT.GetResourceHeapIndex(),
@@ -266,7 +274,8 @@ namespace ElysiaRenderer
         }
         m_pCommand->AddBarrier(m_pCameraColorRT, D3D12_RESOURCE_STATE_RENDER_TARGET);
         m_pCommand->AddBarrier(*envData.pSHCoefficientsBuffer,
-                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
         m_pCommand->SetDefaultViewportAndScissor(ElysiaHelper::UINT2(m_cameraWidth, m_cameraHeight));
         m_pCommand->SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -300,44 +309,7 @@ namespace ElysiaRenderer
 
     void OpaquePass::UpdateLightingPassVariant(UINT passIndex)
     {
-        std::vector<std::wstring> enableKeywords{};
-
-        switch (UserData::GetInstance().shadowParameter.shadowQuality)
-        {
-        case ShadowQuality::Low:
-        {
-            enableKeywords.emplace_back(L"SHADOW_QUALITY_LOW");
-            break;
-        }
-        case ShadowQuality::Middle:
-        {
-            enableKeywords.emplace_back(L"SHADOW_QUALITY_MIDDLE");
-            break;
-        }
-        case ShadowQuality::High:
-        {
-            enableKeywords.emplace_back(L"SHADOW_QUALITY_HIGH");
-            break;
-        }
-        case ShadowQuality::VeryHigh:
-        {
-            enableKeywords.emplace_back(L"SHADOW_QUALITY_VERYHIGH");
-            break;
-        }
-        }
-        switch (UserData::GetInstance().shadowParameter.shadowType)
-        {
-        case ShadowType::Hard:
-        {
-            enableKeywords.emplace_back(L"HARD_SHADOW");
-            break;
-        }
-        case ShadowType::Soft:
-        {
-            enableKeywords.emplace_back(L"SOFT_SHADOW");
-            break;
-        }
-        }
+        const std::vector<std::wstring> enableKeywords{};
 
         auto& passData = m_pMaterial->GetPassData(passIndex);
         auto VariantManager = passData.pShader->GetVariantManager();

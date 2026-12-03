@@ -65,6 +65,7 @@ namespace ElysiaRenderer
     void FinalBlitPass::Render(ElysiaEngine::FrameContext& context)
     {
         m_pCamera = context.pCamera;
+        m_pGPUTimer = context.pGPUTimer;
 
         PIXHelper pix(m_pCommand->GetCommandList(), "Final Blit Pass");
 
@@ -108,6 +109,10 @@ namespace ElysiaRenderer
         }
 
         m_pCommand->AddBarrier(backBuffer, D3D12_RESOURCE_STATE_PRESENT);
+        if (m_pGPUTimer)
+        {
+            m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "Final Blit/Blit & ImGui");
+        }
     }
 
     void FinalBlitPass::UpdatePipeline()

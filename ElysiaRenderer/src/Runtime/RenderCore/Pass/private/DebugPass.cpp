@@ -5,8 +5,8 @@
 #include "../public/BloomPass.h"
 #include "../public/GBufferPass.h"
 #include "../public/GIPass.h"
-#include "../public/ShadowProjectionPass.h"
 #include "../public/SSSRPass.h"
+#include "Runtime/RenderCore/public/RenderPassResourceManager.h"
 #include "Editor/public/UserData.h"
 #include "Programs/public/PIXHelper.h"
 #include "Runtime/Core/public/DX12GraphicsContext.h"
@@ -72,11 +72,14 @@ namespace ElysiaRenderer
 
     void DebugPass::Render(FrameContext& context)
     {
+        m_pGPUTimer = context.pGPUTimer;
         // The fusion debug view replaces the viewport. Keep the post-tonemap image
         // and skip buffer visualization, which would otherwise overwrite it.
         if (UserData::GetInstance().autoExposureParameter.visualizeLocalExposure)
         {
             LocalExposureVisualizePass::CaptureSceneColor(m_pCommand, m_pDisplayRT);
+            if (m_pGPUTimer)
+                m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "Debug/Capture Scene Color");
             return;
         }
 
@@ -85,6 +88,8 @@ namespace ElysiaRenderer
         m_pCamera = context.pCamera;
 
         DoDebugPass();
+        if (m_pGPUTimer)
+            m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), "Debug/Debug Pass");
     }
 
     void DebugPass::DoDebugPass()
@@ -313,7 +318,8 @@ namespace ElysiaRenderer
         }
         case DebugMode::ShadowMap:
         {
-            RenderTexture* pShadowRT = LightManager::GetInstance().GetMainShadowRT();
+            RenderTexture* pShadowRT =
+                RenderPassResourceManager::GetInstance().Get<ShadowData>().pShadowCastRT;
             if (pShadowRT == nullptr)
                 break;
 
@@ -368,9 +374,12 @@ namespace ElysiaRenderer
         }
         case DebugMode::ShadowMask:
         {
+            RenderTexture* pShadowMaskRT =
+                RenderPassResourceManager::GetInstance().Get<ShadowData>().pShadowMaskRT;
+            if (pShadowMaskRT == nullptr)
+                break;
             m_pMaterial->SetUINT(ShaderIDs::g_TargetTexIndex,
-                                 ShadowProjectionPass::m_pShadowMaskRTs[ShadowProjectionPass::m_writeIndex]->
-                                 GetSRVResourceHeapIndex(),
+                                 pShadowMaskRT->GetSRVResourceHeapIndex(),
                                  passID);
             Vector2 renderSize = Vector2(std::floor(
                                              m_displaySize.x * UserData::GetInstance().taaParameter.sampleRate),
@@ -566,8 +575,9 @@ namespace ElysiaRenderer
             m_pMaterial->SetUINT(GIPass::ShaderIDs::g_GIDataBufferIndex,
                                  GIPass::m_pGIDataBuffer->GetResourceHeapIndex(),
                                  passID);
-            // m_pMaterial->SetUInt(GIPass::ShaderIDs::g_ProbeOffsetsIndex,
-            //                      GIPass::m_pProbeOffsetBuffer->GetResourceHeapIndex());
+            m_pMaterial->SetUINT(GIPass::ShaderIDs::g_ProbeOffsetsIndex,
+                                 GIPass::m_pProbeOffsetBuffer->GetResourceHeapIndex(),
+                                 passID);
             m_pMaterial->SetUINT(GIPass::ShaderIDs::g_ProbeStatesIndex,
                                  GIPass::m_pProbeStateBuffer->GetResourceHeapIndex(),
                                  passID);
@@ -577,6 +587,9 @@ namespace ElysiaRenderer
             m_pMaterial->SetUINT(GIPass::ShaderIDs::g_ProbeRelocationLUTBufferIndex,
                                  GIPass::m_pProbeRelocationLUTBuffer->GetResourceHeapIndex(),
                                  passID);
+            m_pMaterial->SetUINT(GIPass::ShaderIDs::g_CascadeDataBufferIndex,
+                                 GIPass::m_pCascadeDataBuffer->GetResourceHeapIndex(),
+                                 passID);
             m_pMaterial->SetUINT(ShaderIDs::g_IsEnableGILine,
                                  false,
                                  passID);
@@ -584,16 +597,29 @@ namespace ElysiaRenderer
                                  UserData::GetInstance().GIParameter.bHideInactiveProbe,
                                  passID);
 
-            m_pMaterial->SetFloat3(GIPass::ShaderIDs::g_GridDimensions,
-                                   Vector3(GIPass::Grid_Dimensions.x,
-                                           GIPass::Grid_Dimensions.y,
-                                           GIPass::Grid_Dimensions.z),
+            m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_GridDimensions,
+                                   Vector4(static_cast<float>(GIPass::Grid_Dimensions.x),
+                                           static_cast<float>(GIPass::Grid_Dimensions.y),
+                                           static_cast<float>(GIPass::Grid_Dimensions.z),
+                                           0.f),
                                    passID);
-            m_pMaterial->SetFloat3(GIPass::ShaderIDs::g_GridOrigin,
-                                   UserData::GetInstance().GIParameter.probeGroupOrigin,
+            m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_GridOrigin,
+                                   Vector4(GIPass::m_gridOrigin.x,
+                                           GIPass::m_gridOrigin.y,
+                                           GIPass::m_gridOrigin.z,
+                                           0.f),
                                    passID);
-            m_pMaterial->SetFloat3(GIPass::ShaderIDs::g_GridSpacing,
-                                   GIPass::m_gridSpacing,
+            m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_GridSpacing,
+                                   Vector4(GIPass::m_gridSpacing.x,
+                                           GIPass::m_gridSpacing.y,
+                                           GIPass::m_gridSpacing.z,
+                                           0.f),
+                                   passID);
+            m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_ProbeScrollOffsets,
+                                   Vector4(static_cast<float>(GIPass::m_probeScrollOffsets.x),
+                                           static_cast<float>(GIPass::m_probeScrollOffsets.y),
+                                           static_cast<float>(GIPass::m_probeScrollOffsets.z),
+                                           0.f),
                                    passID);
             m_pMaterial->SetFloat(GIPass::ShaderIDs::g_ProbeRadius,
                                   0.1f,
@@ -647,14 +673,30 @@ namespace ElysiaRenderer
             {
                 m_pMaterial->SetUINT(GIPass::ShaderIDs::g_RayDataBufferIndex,
                                      GIPass::m_pRayDataBuffer->GetResourceHeapIndex());
-                // m_pMaterial->SetUInt(GIPass::ShaderIDs::g_ProbeOffsetsIndex,
-                //                      GIPass::m_pProbeOffsetBuffer->GetResourceHeapIndex());
-                m_pMaterial->SetFloat3(GIPass::ShaderIDs::g_GridDimensions,
-                                       Vector3(GIPass::Grid_Dimensions.x,
-                                               GIPass::Grid_Dimensions.y,
-                                               GIPass::Grid_Dimensions.z));
-                m_pMaterial->SetFloat3(GIPass::ShaderIDs::g_GridOrigin, GIPass::m_gridOrigin);
-                m_pMaterial->SetFloat3(GIPass::ShaderIDs::g_GridSpacing, GIPass::m_gridSpacing);
+                m_pMaterial->SetUINT(GIPass::ShaderIDs::g_ProbeOffsetsIndex,
+                                     GIPass::m_pProbeOffsetBuffer->GetResourceHeapIndex());
+                m_pMaterial->SetUINT(GIPass::ShaderIDs::g_CascadeDataBufferIndex,
+                                     GIPass::m_pCascadeDataBuffer->GetResourceHeapIndex());
+                m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_GridDimensions,
+                                       Vector4(static_cast<float>(GIPass::Grid_Dimensions.x),
+                                               static_cast<float>(GIPass::Grid_Dimensions.y),
+                                               static_cast<float>(GIPass::Grid_Dimensions.z),
+                                               0.f));
+                m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_GridOrigin,
+                                       Vector4(GIPass::m_gridOrigin.x,
+                                               GIPass::m_gridOrigin.y,
+                                               GIPass::m_gridOrigin.z,
+                                               0.f));
+                m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_GridSpacing,
+                                       Vector4(GIPass::m_gridSpacing.x,
+                                               GIPass::m_gridSpacing.y,
+                                               GIPass::m_gridSpacing.z,
+                                               0.f));
+                m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_ProbeScrollOffsets,
+                                       Vector4(static_cast<float>(GIPass::m_probeScrollOffsets.x),
+                                               static_cast<float>(GIPass::m_probeScrollOffsets.y),
+                                               static_cast<float>(GIPass::m_probeScrollOffsets.z),
+                                               0.f));
                 m_pMaterial->SetFloat4(GIPass::ShaderIDs::g_RandomRotation,
                                        GIPass::m_RandomRotation);
                 m_pMaterial->SetMatrix(ShaderIDs::viewProjMatrix,

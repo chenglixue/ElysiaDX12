@@ -123,6 +123,15 @@ namespace ElysiaRenderer
             .accessFlags = BufferAccessFlags::HostWritable,
         });
 
+        m_pCascadeDataBuffer = BufferManager::GetInstance().CreateBuffer(BufferCreationDesc
+        {
+            .name = L"DDGI Cascade Data Buffer",
+            .stride = sizeof(DDGICascadeData),
+            .size = sizeof(DDGICascadeData) * Cascade_Count,
+            .viewFlags = GPUResourceFlags::SRV,
+            .accessFlags = BufferAccessFlags::HostWritable,
+        });
+
         // m_pCompactedRayDataBuffer = BufferManager::GetInstance().CreateBuffer(BufferCreationDesc
         // {
         //     .name = L"Compacted RayData Buffer",
@@ -186,6 +195,22 @@ namespace ElysiaRenderer
     }
     void GIPass::Dispose()
     {
+        m_cachedTopologyVersion = 0;
+        m_cachedTransformVersion = 0;
+        m_cachedMaterialVersion = 0;
+        m_sbtHitGroupCapacity = 0;
+        m_raytracingSbtReady = false;
+        m_volumeInitialized = false;
+        m_probeScrollOffsets = {0, 0, 0};
+        m_probeScrollDelta = {0, 0, 0};
+        for (UINT c = 0; c < Cascade_Count; ++c)
+        {
+            m_cascadeScrollOffsets[c] = {0, 0, 0};
+            m_cascadeScrollDeltas[c] = {0, 0, 0};
+        }
+        m_stbHelper.Clear();
+        m_cachedMeshEntities.clear();
+        m_tlasInstanceDescs.clear();
     }
 
     void GIPass::Configure()
@@ -200,13 +225,13 @@ namespace ElysiaRenderer
 
         m_pIrradianceRT = RenderTargetManager::GetInstance().CreateRWRenderTexture(
             Grid_Dimensions.x * 8,
-            Grid_Dimensions.y * Grid_Dimensions.z * 8,
+            Grid_Dimensions.y * Grid_Dimensions.z * Cascade_Count * 8,
             DXGI_FORMAT_R16G16B16A16_FLOAT,
             true,
             RenderResource::GetInstance().GetPropertyName(RenderTextureIDs::IrradianceRTID));
         m_pDistanceRT = RenderTargetManager::GetInstance().CreateRWRenderTexture(
             Grid_Dimensions.x * 16,
-            Grid_Dimensions.y * Grid_Dimensions.z * 16,
+            Grid_Dimensions.y * Grid_Dimensions.z * Cascade_Count * 16,
             DXGI_FORMAT_R16G16_FLOAT,
             true,
             RenderResource::GetInstance().GetPropertyName(RenderTextureIDs::DistanceRTID));
@@ -249,17 +274,15 @@ namespace ElysiaRenderer
         }
     }
 
-    void GIPass::Render(FrameContext& context)
+    void GIPass::RebuildCachedMeshList()
     {
-        PIXHelper pix(m_pCommand->GetCommandList(), "GI Pass");
-        m_pCamera = context.pCamera;
-        m_pGPUTimer = context.pGPUTimer;
-        m_frameIndex = context.frameIndex;
-
         const auto& roots = SceneManager::GetInstance().GetEntities();
-        // Every root is one loaded model. Each mesh child keeps that model's buffers.
-        // InstanceID in the TLAS must stay aligned with this list.
-        std::vector<Entity*> meshEntities;
+
+        m_cachedMeshEntities.clear();
+        m_AABBDatas.clear();
+
+        // Every root is one loaded model; each mesh child owns one BLAS.
+        // InstanceID in the TLAS stays 1:1 aligned with m_cachedMeshEntities.
         for (const auto& root : roots)
         {
             if (!root)
@@ -274,185 +297,143 @@ namespace ElysiaRenderer
                     continue;
                 if (mesh.numVertices == 0 || mesh.numIndices == 0)
                     continue;
-                meshEntities.push_back(child.get());
+                m_cachedMeshEntities.push_back(child.get());
             }
         }
-        if (!meshEntities.empty())
+
+        if (m_cachedMeshEntities.empty())
+            return;
+
+        bool needFlushBarrier = false;
+        for (Entity* currEntity : m_cachedMeshEntities)
         {
-            const auto entityCount = meshEntities.size();
-
-            m_instanceDatas.clear();
-            m_AABBDatas.clear();
-            m_instanceDatas.reserve(entityCount);
-            m_AABBDatas.reserve(entityCount);
-            bool needFlushBarrier = false;
-            // One child entity owns one mesh, and GenerateBLAS packs only that mesh.
-            // RayClosestHit indexes g_InstanceDataBuffer with InstanceID() + GeometryIndex().
-            for (UINT i = 0; i < entityCount; i ++)
+            if (!currEntity->GetBLASBuffer())
             {
-                auto currEntity = meshEntities[i];
-
-                auto AABB = currEntity->GetWorldAABB();
-                m_AABBDatas.emplace_back(AABBData
-                {
-                    .Min = AABB.Center - AABB.Extents,
-                    .Max = AABB.Center + AABB.Extents,
-                });
-                if (!currEntity->GetBLASBuffer())
-                {
-                    needFlushBarrier = true;
-                    currEntity->GenerateBLAS(m_pDevice5.Get(), m_pCommand);
-                }
-                const auto& mesh = currEntity->pMeshRenderer->GetMesh();
-                const auto& model = *currEntity->pMeshRenderer->m_pModel;
-                const auto& materials = model.materials;
-                const auto& material = materials[mesh.materialIndex];
-                m_instanceDatas.emplace_back(InstanceData
-                {
-                    .BaseColorTexIndex = material.
-                    textures[UINT64(MaterialTextureType::Albedo)].GetResourceHeapIndex(),
-                    .NormalTexIndex = material.
-                    textures[UINT64(MaterialTextureType::Normal)].GetResourceHeapIndex(),
-                    .MetallicTexIndex = material.
-                    textures[UINT64(MaterialTextureType::Metallic)].GetResourceHeapIndex(),
-                    .RoughnessTexIndex = material.
-                    textures[UINT64(MaterialTextureType::Roughness)].GetResourceHeapIndex(),
-
-                    .VertexOffset = mesh.vtxOffset,
-                    .IndexOffset = mesh.idxOffset,
-                    .VertexBufferIndex = model.vertexBuffer->GetResourceHeapIndex(),
-                    .IndexBufferIndex = model.indexBuffer->GetResourceHeapIndex(),
-                    .BaseColor = Vector4(material.albedoFactor.x,
-                                         material.albedoFactor.y,
-                                         material.albedoFactor.z,
-                                         material.opacity),
-                });
+                needFlushBarrier = true;
+                currEntity->GenerateBLAS(m_pDevice5.Get(), m_pCommand);
             }
-            if (needFlushBarrier)
-            {
-                m_pCommand->FlushBarrier();
-            }
+        }
+        if (needFlushBarrier)
+        {
+            m_pCommand->FlushBarrier();
+        }
+    }
 
-            static bool isInitStaticAABB = false;
-            if (!isInitStaticAABB)
-            {
-                isInitStaticAABB = true;
-                const size_t aabbCopyCount = std::min(m_AABBDatas.size(),
-                                                       static_cast<size_t>(Max_RenderItem_Count));
-                memcpy(m_pStaticAABBDataBuffer->GetMappedBuffer(),
-                       m_AABBDatas.data(),
-                       sizeof(AABBData) * aabbCopyCount);
-            }
+    void GIPass::UploadInstanceData()
+    {
+        if (m_cachedMeshEntities.empty())
+            return;
 
-            const UINT64 instanceBytes = m_instanceDatas.size() * sizeof(InstanceData);
-            if (!m_pInstanceDataBuffer || m_pInstanceDataBuffer->GetResourceDesc().Width < instanceBytes)
+        m_instanceDatas.clear();
+        m_instanceDatas.reserve(m_cachedMeshEntities.size());
+        for (Entity* currEntity : m_cachedMeshEntities)
+        {
+            const auto& mesh = currEntity->pMeshRenderer->GetMesh();
+            const auto& model = *currEntity->pMeshRenderer->m_pModel;
+            const auto& material = model.materials[mesh.materialIndex];
+            m_instanceDatas.emplace_back(InstanceData
             {
-                if (m_pInstanceDataBuffer)
-                    BufferManager::GetInstance().DestoryBuffer(m_pInstanceDataBuffer);
-                m_pInstanceDataBuffer = BufferManager::GetInstance().CreateBuffer(BufferCreationDesc
-                {
-                    .name = L"GI Instance Data",
-                    .stride = sizeof(InstanceData),
-                    .size = instanceBytes,
-                    .viewFlags = GPUResourceFlags::SRV,
-                    .accessFlags = BufferAccessFlags::HostWritable,
-                    .isRawAccess = false,
-                    .InitData = m_instanceDatas.data(),
-                });
-            }
-            else
-            {
-                memcpy(m_pInstanceDataBuffer->GetMappedBuffer(),
-                       m_instanceDatas.data(),
-                       instanceBytes);
-            }
-            GenerateTLAS(meshEntities);
-            if (!m_pGlobalRootSig)
-                CreateDXRRootSignature(m_pDevice->GetDevice());
-            if (!m_pRTPSO)
-            {
-                ElysiaHelper::Log::Warn(
-                    "PSO precache miss: ray tracing state object 'DDGI Ray Tracing' compiled during the frame.");
-                CreateRaytracingStateObject();
-            }
-            if (m_pRTPSO)
-                BuildRaytracingShaderTable(meshEntities.size());
+                .BaseColorTexIndex = material.textures[UINT64(MaterialTextureType::Albedo)].GetResourceHeapIndex(),
+                .NormalTexIndex = material.textures[UINT64(MaterialTextureType::Normal)].GetResourceHeapIndex(),
+                .MetallicTexIndex = material.textures[UINT64(MaterialTextureType::Metallic)].GetResourceHeapIndex(),
+                .RoughnessTexIndex = material.textures[UINT64(MaterialTextureType::Roughness)].GetResourceHeapIndex(),
 
-            auto isFiniteBox = [](const BoundingBox& box)
-            {
-                const Vector3 center(box.Center.x, box.Center.y, box.Center.z);
-                const Vector3 extents(box.Extents.x, box.Extents.y, box.Extents.z);
-                return std::isfinite(center.x) && std::isfinite(center.y) && std::isfinite(center.z) &&
-                       std::isfinite(extents.x) && std::isfinite(extents.y) && std::isfinite(extents.z) &&
-                       extents.x >= 0.0f && extents.y >= 0.0f && extents.z >= 0.0f;
-            };
-            auto mergeBox = [&](BoundingBox& dst, const BoundingBox& src)
-            {
-                if (!isFiniteBox(src))
-                    return;
-                if (!isFiniteBox(dst))
-                {
-                    dst = src;
-                    return;
-                }
-                const Vector3 dstMin = Vector3(dst.Center.x, dst.Center.y, dst.Center.z) -
-                                       Vector3(dst.Extents.x, dst.Extents.y, dst.Extents.z);
-                const Vector3 dstMax = Vector3(dst.Center.x, dst.Center.y, dst.Center.z) +
-                                       Vector3(dst.Extents.x, dst.Extents.y, dst.Extents.z);
-                const Vector3 srcMin = Vector3(src.Center.x, src.Center.y, src.Center.z) -
-                                       Vector3(src.Extents.x, src.Extents.y, src.Extents.z);
-                const Vector3 srcMax = Vector3(src.Center.x, src.Center.y, src.Center.z) +
-                                       Vector3(src.Extents.x, src.Extents.y, src.Extents.z);
-                const Vector3 mergedMin = Vector3::Min(dstMin, srcMin);
-                const Vector3 mergedMax = Vector3::Max(dstMax, srcMax);
-                const Vector3 mergedCenter = (mergedMin + mergedMax) * 0.5f;
-                const Vector3 mergedExtents = (mergedMax - mergedMin) * 0.5f;
-                dst.Center = mergedCenter;
-                dst.Extents = mergedExtents;
-            };
-            BoundingBox sceneAABB = roots[0]->GetWorldAABB();
-            for (size_t rootIndex = 1; rootIndex < roots.size(); ++rootIndex)
-            {
-                if (!roots[rootIndex])
-                    continue;
-                mergeBox(sceneAABB, roots[rootIndex]->GetWorldAABB());
-            }
-            auto sceneMin = sceneAABB.Center - sceneAABB.Extents;
-            auto sceneMax = sceneAABB.Center + sceneAABB.Extents;
+                .VertexOffset = mesh.vtxOffset,
+                .IndexOffset = mesh.idxOffset,
+                .VertexBufferIndex = model.vertexBuffer->GetResourceHeapIndex(),
+                .IndexBufferIndex = model.indexBuffer->GetResourceHeapIndex(),
+                .BaseColor = Vector4(material.albedoFactor.x,
+                                     material.albedoFactor.y,
+                                     material.albedoFactor.z,
+                                     material.opacity),
+            });
+        }
 
-            // 希望探针能稍微往里面缩一点，不要紧贴墙壁
-            float padding = 0.5f;
-            Vector3 effectiveMin = sceneMin + Vector3(padding, padding, padding);
-            Vector3 effectiveMax = sceneMax - Vector3(padding, padding, padding);
-            Vector3 effectiveSize = effectiveMax - effectiveMin;
-
-            // 计算间距 (注意是 数量-1)
-            float spacingX = effectiveSize.x / (Grid_Dimensions.x - 1);
-            float spacingY = effectiveSize.y / (Grid_Dimensions.y - 1);
-            float spacingZ = effectiveSize.z / (Grid_Dimensions.z - 1);
-
-            // m_gridSpacing = Vector3(spacingX, spacingY, spacingZ);
-            m_gridSpacing = Vector3(1.02, 0.5, 0.45);
-            // m_gridOrigin = effectiveMin;
-            m_gridOrigin = UserData::GetInstance().GIParameter.probeGroupOrigin;
+        const UINT64 instanceBytes = m_instanceDatas.size() * sizeof(InstanceData);
+        if (!m_pInstanceDataBuffer || m_pInstanceDataBuffer->GetResourceDesc().Width < instanceBytes)
+        {
+            if (m_pInstanceDataBuffer)
+                BufferManager::GetInstance().DestoryBuffer(m_pInstanceDataBuffer);
+            m_pInstanceDataBuffer = BufferManager::GetInstance().CreateBuffer(BufferCreationDesc
+            {
+                .name = L"GI Instance Data",
+                .stride = sizeof(InstanceData),
+                .size = instanceBytes,
+                .viewFlags = GPUResourceFlags::SRV,
+                .accessFlags = BufferAccessFlags::HostWritable,
+                .isRawAccess = false,
+                .InitData = m_instanceDatas.data(),
+            });
         }
         else
         {
-            return;
+            memcpy(m_pInstanceDataBuffer->GetMappedBuffer(),
+                   m_instanceDatas.data(),
+                   instanceBytes);
         }
-        if (!m_vertexBuffer->GetIsReady() || !m_indexBuffer->GetIsReady() || !m_pTLASBuffer || !
-            m_pRayDataBuffer)
+    }
+
+    void GIPass::Render(FrameContext& context)
+    {
+        PIXHelper pix(m_pCommand->GetCommandList(), "GI Pass");
+        m_pCamera = context.pCamera;
+        m_pGPUTimer = context.pGPUTimer;
+        m_frameIndex = context.frameIndex;
+
+        auto& scene = SceneManager::GetInstance();
+        const uint64_t topologyVersion = scene.GetTopologyVersion();
+        const uint64_t transformVersion = scene.GetTransformVersion();
+        const uint64_t materialVersion = scene.GetMaterialVersion();
+
+        // O(1) dirty check: static frames skip entity traversal, InstanceData upload, and TLAS rebuild.
+        const bool needTopologyRebuild = !m_pTLASBuffer || !m_pInstanceDataBuffer ||
+                                         (m_cachedTopologyVersion != topologyVersion);
+        const bool needInstanceUpdate = needTopologyRebuild ||
+                                        (m_cachedMaterialVersion != materialVersion);
+        const bool needTLASRebuild = needTopologyRebuild ||
+                                     (m_cachedTransformVersion != transformVersion);
+
+        if (needTopologyRebuild)
+        {
+            RebuildCachedMeshList();
+            m_cachedTopologyVersion = topologyVersion;
+        }
+
+        if (m_cachedMeshEntities.empty())
             return;
 
+        if (needInstanceUpdate)
+        {
+            UploadInstanceData();
+            m_cachedMaterialVersion = materialVersion;
+        }
+
+        if (needTLASRebuild)
+        {
+            GenerateTLAS(m_cachedMeshEntities);
+            m_cachedTransformVersion = transformVersion;
+        }
+
+        if (!m_pGlobalRootSig)
+            CreateDXRRootSignature(m_pDevice->GetDevice());
+        if (!m_pRTPSO)
+        {
+            ElysiaHelper::Log::Warn(
+                "PSO precache miss: ray tracing state object 'DDGI Ray Tracing' compiled during the frame.");
+            CreateRaytracingStateObject();
+        }
+        if (m_pRTPSO)
+            BuildRaytracingShaderTable(m_cachedMeshEntities.size());
+
+        if (!m_vertexBuffer->GetIsReady() || !m_indexBuffer->GetIsReady() || !m_pTLASBuffer || !
+            m_pRayDataBuffer || !m_pCamera)
+            return;
+
+        UpdateScrollingVolume();
         ComputeRandomRotation();
 
-        InitProbeOffsetIndex();
-        ClearProbeOffset();
+        ClearScrolledProbes();
         GenerateRay();
-        // ResetCounterBuffer();
-        // CalcCompactedRay();
-        // CalcIndirectArgs();
-        // CalcIrradiance();
         ProbeBlend();
         RelocateProbes();
         UpdateProbeStates();
@@ -647,6 +628,234 @@ namespace ElysiaRenderer
 
     }
 
+    void GIPass::UpdateScrollingVolume()
+    {
+        const auto& giParam = UserData::GetInstance().GIParameter;
+        const Vector3 nearSpacing(
+            std::max(0.25f, giParam.probeSpacing.x),
+            std::max(0.25f, giParam.probeSpacing.y),
+            std::max(0.25f, giParam.probeSpacing.z));
+        const float farScale = std::clamp(giParam.farCascadeScale, 2.0f, 5.0f);
+
+        const std::array<Vector3, Cascade_Count> spacings =
+        {
+            nearSpacing,
+            nearSpacing * farScale
+        };
+
+        const bool spacingChanged = !m_volumeInitialized ||
+                                    std::abs(nearSpacing.x - m_prevProbeSpacing.x) > 1e-4f ||
+                                    std::abs(nearSpacing.y - m_prevProbeSpacing.y) > 1e-4f ||
+                                    std::abs(nearSpacing.z - m_prevProbeSpacing.z) > 1e-4f ||
+                                    std::abs(farScale - m_prevFarCascadeScale) > 1e-4f;
+        const bool modeChanged = !m_volumeInitialized || (giParam.followCamera != m_prevFollowCamera);
+
+        m_gridSpacing = spacings[0];
+        if (spacingChanged && m_pProbeRelocationLUTBuffer && m_pProbeRelocationLUTBuffer->GetMappedBuffer())
+        {
+            const auto lut = GenerateRelocationLUT(m_gridSpacing);
+            memcpy(m_pProbeRelocationLUTBuffer->GetMappedBuffer(), lut.data(), sizeof(Vector4) * lut.size());
+        }
+
+        const Vector3 camPos = m_pCamera ? m_pCamera->GetPosition() : Vector3::Zero;
+        Vector3 camFwdXZ = m_pCamera ? m_pCamera->GetForwardDir() : Vector3(0.f, 0.f, 1.f);
+        camFwdXZ.y = 0.f;
+        if (camFwdXZ.LengthSquared() > 1e-4f)
+            camFwdXZ.Normalize();
+        else
+            camFwdXZ = Vector3::Zero;
+
+        const bool manualOriginChanged =
+            std::abs(giParam.probeGroupOrigin.x - m_prevManualOrigin.x) > 1e-4f ||
+            std::abs(giParam.probeGroupOrigin.y - m_prevManualOrigin.y) > 1e-4f ||
+            std::abs(giParam.probeGroupOrigin.z - m_prevManualOrigin.z) > 1e-4f;
+
+        for (UINT c = 0; c < Cascade_Count; ++c)
+        {
+            const Vector3& spacing = spacings[c];
+            const Vector3 halfExtent(
+                static_cast<float>(Grid_Dimensions.x - 1) * spacing.x * 0.5f,
+                static_cast<float>(Grid_Dimensions.y - 1) * spacing.y * 0.5f,
+                static_cast<float>(Grid_Dimensions.z - 1) * spacing.z * 0.5f);
+
+            Vector3 origin = Vector3::Zero;
+            if (giParam.followCamera && m_pCamera)
+            {
+                // Bias the scrolling anchor slightly forward along horizontal view direction (+25%)
+                // and upward (+20%) so probes cover tall buildings ahead instead of wasting half underground.
+                const float forwardOffset = 0.25f * std::min(halfExtent.x, halfExtent.z);
+                const float verticalOffset = 0.20f * halfExtent.y;
+                const Vector3 anchorPos = camPos + camFwdXZ * forwardOffset + Vector3(0.f, verticalOffset, 0.f);
+
+                if (spacingChanged || modeChanged)
+                {
+                    m_cascadeScrollOffsets[c] =
+                    {
+                        static_cast<int>(std::lround(anchorPos.x / spacing.x)),
+                        static_cast<int>(std::lround(anchorPos.y / spacing.y)),
+                        static_cast<int>(std::lround(anchorPos.z / spacing.z))
+                    };
+                    m_cascadeScrollDeltas[c] =
+                    {
+                        static_cast<int>(Grid_Dimensions.x),
+                        static_cast<int>(Grid_Dimensions.y),
+                        static_cast<int>(Grid_Dimensions.z)
+                    };
+                }
+                else
+                {
+                    // Official RTXGI-DDGI 1-spacing deadzone hysteresis (prevents boundary oscillation).
+                    const Vector3 volumeCenter(
+                        static_cast<float>(m_cascadeScrollOffsets[c].x) * spacing.x,
+                        static_cast<float>(m_cascadeScrollOffsets[c].y) * spacing.y,
+                        static_cast<float>(m_cascadeScrollOffsets[c].z) * spacing.z);
+                    const Vector3 delta = anchorPos - volumeCenter;
+
+                    const int dx = (std::abs(delta.x) >= spacing.x) ? static_cast<int>(std::trunc(delta.x / spacing.x)) : 0;
+                    const int dy = (std::abs(delta.y) >= spacing.y) ? static_cast<int>(std::trunc(delta.y / spacing.y)) : 0;
+                    const int dz = (std::abs(delta.z) >= spacing.z) ? static_cast<int>(std::trunc(delta.z / spacing.z)) : 0;
+
+                    m_cascadeScrollOffsets[c].x += dx;
+                    m_cascadeScrollOffsets[c].y += dy;
+                    m_cascadeScrollOffsets[c].z += dz;
+                    m_cascadeScrollDeltas[c] = {dx, dy, dz};
+                }
+
+                const Vector3 volumeCenter(
+                    static_cast<float>(m_cascadeScrollOffsets[c].x) * spacing.x,
+                    static_cast<float>(m_cascadeScrollOffsets[c].y) * spacing.y,
+                    static_cast<float>(m_cascadeScrollOffsets[c].z) * spacing.z);
+                origin = volumeCenter - halfExtent;
+            }
+            else
+            {
+                // Manual mode: keep Cascade 1 centered on the same center as Cascade 0.
+                const Vector3 nearHalfExtent(
+                    static_cast<float>(Grid_Dimensions.x - 1) * spacings[0].x * 0.5f,
+                    static_cast<float>(Grid_Dimensions.y - 1) * spacings[0].y * 0.5f,
+                    static_cast<float>(Grid_Dimensions.z - 1) * spacings[0].z * 0.5f);
+                const Vector3 manualCenter = giParam.probeGroupOrigin + nearHalfExtent;
+                origin = (c == 0) ? giParam.probeGroupOrigin : (manualCenter - halfExtent);
+
+                m_cascadeScrollOffsets[c] = {0, 0, 0};
+                if (spacingChanged || modeChanged || manualOriginChanged)
+                {
+                    m_cascadeScrollDeltas[c] =
+                    {
+                        static_cast<int>(Grid_Dimensions.x),
+                        static_cast<int>(Grid_Dimensions.y),
+                        static_cast<int>(Grid_Dimensions.z)
+                    };
+                }
+                else
+                {
+                    m_cascadeScrollDeltas[c] = {0, 0, 0};
+                }
+            }
+
+            m_cascades[c].GridOrigin = Vector4(origin.x, origin.y, origin.z, 0.f);
+            m_cascades[c].GridSpacing = Vector4(spacing.x, spacing.y, spacing.z, 0.f);
+            m_cascades[c].ScrollOffsets = Vector4(static_cast<float>(m_cascadeScrollOffsets[c].x),
+                                                  static_cast<float>(m_cascadeScrollOffsets[c].y),
+                                                  static_cast<float>(m_cascadeScrollOffsets[c].z),
+                                                  0.f);
+            m_cascades[c].ScrollDelta = Vector4(static_cast<float>(m_cascadeScrollDeltas[c].x),
+                                                static_cast<float>(m_cascadeScrollDeltas[c].y),
+                                                static_cast<float>(m_cascadeScrollDeltas[c].z),
+                                                0.f);
+        }
+
+        if (m_pCascadeDataBuffer && m_pCascadeDataBuffer->GetMappedBuffer())
+        {
+            memcpy(m_pCascadeDataBuffer->GetMappedBuffer(),
+                   m_cascades.data(),
+                   sizeof(DDGICascadeData) * Cascade_Count);
+        }
+
+        // Mirror Cascade 0 fields for legacy UI/diagnostic reads.
+        m_gridOrigin = Vector3(m_cascades[0].GridOrigin.x, m_cascades[0].GridOrigin.y, m_cascades[0].GridOrigin.z);
+        m_probeScrollOffsets = m_cascadeScrollOffsets[0];
+        m_probeScrollDelta = m_cascadeScrollDeltas[0];
+
+        m_volumeInitialized = true;
+        m_prevFollowCamera = giParam.followCamera;
+        m_prevFarCascadeScale = farScale;
+        m_prevProbeSpacing = nearSpacing;
+        m_prevManualOrigin = giParam.probeGroupOrigin;
+    }
+
+    void GIPass::ClearScrolledProbes()
+    {
+        bool anyCascadeScrolled = false;
+        for (UINT c = 0; c < Cascade_Count; ++c)
+        {
+            if (m_cascadeScrollDeltas[c].x != 0 ||
+                m_cascadeScrollDeltas[c].y != 0 ||
+                m_cascadeScrollDeltas[c].z != 0)
+            {
+                anyCascadeScrolled = true;
+                break;
+            }
+        }
+        if (!anyCascadeScrolled)
+            return;
+
+        auto passID = CLEAR_SCROLLED_PROBES;
+        auto passName = PassData[passID].Name.c_str();
+        auto& passData = m_pMaterial->GetPassData(passID);
+        PIXHelper pix(m_pCommand->GetCommandList(), passName);
+
+        PipelineInfo pipelineStateData{};
+        pipelineStateData.m_pipelineStateObject = passData.pPipelineStateObject;
+        m_pCommand->SetPipeline(pipelineStateData);
+        SetSpaceResource(passData, PER_FRAME_SPACE);
+
+        m_pCommand->AddBarrier(*m_pProbeOffsetBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
+        m_pCommand->AddBarrier(*m_pProbeStateBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
+        m_pCommand->AddBarrier(m_pIrradianceRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
+        m_pCommand->AddBarrier(m_pDistanceRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        {
+            m_pMaterial->SetUINT(ShaderIDs::g_ProbeOffsetsIndex,
+                                 m_pProbeOffsetBuffer->GetUAVResourceHeapIndex(),
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_ProbeStatesIndex,
+                                 m_pProbeStateBuffer->GetUAVResourceHeapIndex(),
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_IrradianceTexIndex,
+                                 m_pIrradianceRT->GetUAVResourceHeapIndex(),
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_DistanceTexIndex,
+                                 m_pDistanceRT->GetUAVResourceHeapIndex(),
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_CascadeDataBufferIndex,
+                                 m_pCascadeDataBuffer->GetResourceHeapIndex(),
+                                 passID);
+            m_pMaterial->SetFloat4(ShaderIDs::g_GridDimensions,
+                                   Vector4(static_cast<float>(Grid_Dimensions.x),
+                                           static_cast<float>(Grid_Dimensions.y),
+                                           static_cast<float>(Grid_Dimensions.z),
+                                           0.f),
+                                   passID);
+            SetSpaceResource(passData, PER_PASS_SPACE);
+
+            m_pCommand->Dispatch(Grid_Dimensions.x,
+                                 Grid_Dimensions.y * Grid_Dimensions.z * Cascade_Count,
+                                 1);
+            m_pCommand->AddUAVBarrier(m_pProbeOffsetBuffer, false);
+            m_pCommand->AddUAVBarrier(m_pProbeStateBuffer, false);
+            m_pCommand->AddUAVBarrier(m_pIrradianceRT, false);
+            m_pCommand->AddUAVBarrier(m_pDistanceRT, false);
+        }
+        constexpr D3D12_RESOURCE_STATES kShaderRead =
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        m_pCommand->AddBarrier(*m_pProbeOffsetBuffer, kShaderRead, false);
+        m_pCommand->AddBarrier(*m_pProbeStateBuffer, kShaderRead, false);
+        m_pCommand->AddBarrier(m_pIrradianceRT, kShaderRead, false);
+        m_pCommand->AddBarrier(m_pDistanceRT, kShaderRead);
+
+        m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("GI/") + passName).c_str());
+    }
+
     void GIPass::InitProbeOffsetIndex()
     {
         static bool isInit = false;
@@ -738,33 +947,20 @@ namespace ElysiaRenderer
                                    passID);
 
             m_pMaterial->SetUINT(ShaderIDs::g_ProbeStatesIndex,
-                                 m_pProbeStateBuffer->GetResourceHeapIndex(),
+                                 m_pProbeStateBuffer->GetUAVResourceHeapIndex(),
                                  passID);
-            m_pMaterial->SetUINT(ShaderIDs::g_StaticAABBIndex,
-                                 m_pStaticAABBDataBuffer->GetResourceHeapIndex(),
+            m_pMaterial->SetUINT(ShaderIDs::g_GIDataBufferIndex,
+                                 m_pGIDataBuffer->GetResourceHeapIndex(),
                                  passID);
-            m_pMaterial->SetUINT(ShaderIDs::g_RayDataBufferIndex,
-                                 m_pRayDataBuffer->GetResourceHeapIndex(),
+            m_pMaterial->SetUINT(ShaderIDs::g_CascadeDataBufferIndex,
+                                 m_pCascadeDataBuffer->GetResourceHeapIndex(),
                                  passID);
-            m_pMaterial->SetUINT(ShaderIDs::g_ProbeOffsetIndexTexIndex,
-                                 m_pProbeOffsetIndexRT->GetUAVResourceHeapIndex(),
-                                 passID);
-            m_pMaterial->SetUINT(ShaderIDs::g_RelocationLUTIndex,
-                                 m_pProbeRelocationLUTBuffer->GetResourceHeapIndex(),
-                                 passID);
-            m_pMaterial->SetFloat4(ShaderIDs::g_GridOrigin,
-                                   Vector4(m_gridOrigin.x, m_gridOrigin.y, m_gridOrigin.z, 0.f),
-                                   passID);
-            m_pMaterial->SetFloat4(ShaderIDs::g_GridSpacing,
-                                   Vector4(m_gridSpacing.x, m_gridSpacing.y, m_gridSpacing.z, 0.f),
-                                   passID);
             m_pMaterial->SetFloat4(ShaderIDs::g_GridDimensions,
-                                   Vector4(Grid_Dimensions.x,
-                                           Grid_Dimensions.y,
-                                           Grid_Dimensions.z,
+                                   Vector4(static_cast<float>(Grid_Dimensions.x),
+                                           static_cast<float>(Grid_Dimensions.y),
+                                           static_cast<float>(Grid_Dimensions.z),
                                            0.f),
                                    passID);
-            m_pMaterial->SetUINT(ShaderIDs::g_StaticAABBCount, m_AABBDatas.size(), passID);
             SetSpaceResource(passData, PER_PASS_SPACE);
 
             auto threadGroupSize = passData.GetKernelThreadGroupSizes();
@@ -773,7 +969,8 @@ namespace ElysiaRenderer
                                  threadGroupSize.z);
         }
         m_pCommand->AddBarrier(*m_pProbeStateBuffer,
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
         m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("GI/") + passName).c_str());
     }
@@ -790,11 +987,13 @@ namespace ElysiaRenderer
             Vector4 g_IrradianceTexSize;
             Vector4 g_DistanceTexSize;
             Vector4 g_RandomRotation;
+            Vector4 g_ProbeScrollOffsets;
+            Vector4 g_ProbeScrollDelta;
 
             uint g_RayDataBufferIndex;
             UINT g_IrradianceTexIndex;
             UINT g_DistanceTexIndex;
-            UINT g_ProbeOffsetIndexTexIndex;
+            UINT g_CascadeDataBufferIndex;
 
             UINT g_RelocationLUTIndex;
             UINT g_ProbeStatesIndex;
@@ -807,6 +1006,7 @@ namespace ElysiaRenderer
             UINT g_ProbeOffsetsIndex;
         } constantData;
         constexpr UINT constantSize = sizeof(constantData) / 4;
+        static_assert(constantSize <= 48, "DXR root constants exceed root signature capacity (48 DWORDs)");
 
         if (!m_currHistoryIndex)
         {
@@ -830,21 +1030,23 @@ namespace ElysiaRenderer
             {
                 .g_GridSpacing = Vector4(m_gridSpacing.x, m_gridSpacing.y, m_gridSpacing.z, 0.f),
                 .g_GridOrigin = Vector4(m_gridOrigin.x, m_gridOrigin.y, m_gridOrigin.z, 0.f),
-                .g_GridDimensions = Vector4(Grid_Dimensions.x,
-                                            Grid_Dimensions.y,
-                                            Grid_Dimensions.z,
+                .g_GridDimensions = Vector4(static_cast<float>(Grid_Dimensions.x),
+                                            static_cast<float>(Grid_Dimensions.y),
+                                            static_cast<float>(Grid_Dimensions.z),
                                             0.f),
                 .g_IrradianceTexSize = GetScreenSize(m_pIrradianceRT->GetWidth(), m_pIrradianceRT->GetHeight()),
                 .g_DistanceTexSize = GetScreenSize(m_pDistanceRT->GetWidth(), m_pDistanceRT->GetHeight()),
                 .g_RandomRotation = m_RandomRotation,
+                .g_ProbeScrollOffsets = m_cascades[0].ScrollOffsets,
+                .g_ProbeScrollDelta = m_cascades[0].ScrollDelta,
 
                 .g_RayDataBufferIndex = m_pRayDataBuffer->GetUAVResourceHeapIndex(),
-                .g_IrradianceTexIndex = m_pIrradianceRT->GetUAVResourceHeapIndex(),
-                .g_DistanceTexIndex = m_pDistanceRT->GetUAVResourceHeapIndex(),
-                .g_ProbeOffsetIndexTexIndex = m_pProbeRelocationLUTBuffer->GetResourceHeapIndex(),
+                .g_IrradianceTexIndex = m_pIrradianceRT->GetResourceHeapIndex(),
+                .g_DistanceTexIndex = m_pDistanceRT->GetResourceHeapIndex(),
+                .g_CascadeDataBufferIndex = m_pCascadeDataBuffer->GetResourceHeapIndex(),
 
                 .g_RelocationLUTIndex = m_pProbeRelocationLUTBuffer->GetResourceHeapIndex(),
-                .g_ProbeStatesIndex = m_pProbeStateBuffer->GetUAVResourceHeapIndex(),
+                .g_ProbeStatesIndex = m_pProbeStateBuffer->GetResourceHeapIndex(),
                 .g_ProbeNormalBias = UserData::GetInstance().GIParameter.normalBias,
                 .g_ProbeViewBias = UserData::GetInstance().GIParameter.viewBias,
 
@@ -852,7 +1054,7 @@ namespace ElysiaRenderer
                 .g_SkyboxTexIndex = RenderPassResourceManager::GetInstance().Get<ShaderGlobalData>().skyboxTex.
                                                                              GetResourceHeapIndex(),
                 .g_GIDataBufferIndex = m_pGIDataBuffer->GetUAVResourceHeapIndex(),
-                .g_ProbeOffsetsIndex = m_pProbeOffsetIndexRT->GetUAVResourceHeapIndex()
+                .g_ProbeOffsetsIndex = m_pProbeOffsetBuffer->GetResourceHeapIndex()
             };
 
             UINT rootParameterIndex = 0;
@@ -1176,48 +1378,38 @@ namespace ElysiaRenderer
         m_pCommand->SetPipeline(pipelineStateData);
         SetSpaceResource(passData, PER_FRAME_SPACE);
 
-        // m_pCommand->AddBarrier(*m_pProbeOffsetBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        m_pCommand->AddBarrier(m_pProbeOffsetIndexRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        m_pCommand->AddBarrier(*m_pProbeOffsetBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         {
-
-            // m_pMaterial->SetUInt(ShaderIDs::g_ProbeOffsetsIndex,
-            //                      m_pProbeOffsetBuffer->GetUAVResourceHeapIndex(),
-            //                      passID);
-            m_pMaterial->SetUINT(ShaderIDs::g_RayDataBufferIndex,
-                                 m_pRayDataBuffer->GetResourceHeapIndex(),
-                                 passID);
-            m_pMaterial->SetUINT(ShaderIDs::g_ProbeStatesIndex,
-                                 m_pProbeStateBuffer->GetResourceHeapIndex(),
-                                 passID);
-            m_pMaterial->SetUINT(ShaderIDs::g_ProbeOffsetIndexTexIndex,
-                                 m_pProbeOffsetIndexRT->GetResourceHeapIndex(),
-                                 passID);
-            m_pMaterial->SetUINT(ShaderIDs::g_RelocationLUTIndex,
-                                 m_pProbeRelocationLUTBuffer->GetResourceHeapIndex(),
+            m_pMaterial->SetUINT(ShaderIDs::g_ProbeOffsetsIndex,
+                                 m_pProbeOffsetBuffer->GetUAVResourceHeapIndex(),
                                  passID);
             m_pMaterial->SetUINT(ShaderIDs::g_GIDataBufferIndex,
                                  m_pGIDataBuffer->GetResourceHeapIndex(),
                                  passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_CascadeDataBufferIndex,
+                                 m_pCascadeDataBuffer->GetResourceHeapIndex(),
+                                 passID);
             m_pMaterial->SetFloat4(ShaderIDs::g_RandomRotation,
                                    m_RandomRotation,
                                    passID);
-            m_pMaterial->SetFloat4(ShaderIDs::g_GridSpacing,
-                                   Vector4(m_gridSpacing.x, m_gridSpacing.y, m_gridSpacing.z, 0.f),
+            m_pMaterial->SetFloat4(ShaderIDs::g_GridDimensions,
+                                   Vector4(static_cast<float>(Grid_Dimensions.x),
+                                           static_cast<float>(Grid_Dimensions.y),
+                                           static_cast<float>(Grid_Dimensions.z),
+                                           0.f),
                                    passID);
 
             SetSpaceResource(passData, PER_PASS_SPACE);
 
             auto threadGroupSize = passData.GetKernelThreadGroupSizes();
-            // m_pCommand->Dispatch(CeilDivide(Probe_Count, threadGroupSize.x),
-            //                      threadGroupSize.y,
-            //                      threadGroupSize.z);
-            m_pCommand->Dispatch(CeilDivide(m_pProbeOffsetIndexRT->GetWidth(), threadGroupSize.x),
-                                 CeilDivide(m_pProbeOffsetIndexRT->GetHeight(), threadGroupSize.y),
+            m_pCommand->Dispatch(CeilDivide(Probe_Count, threadGroupSize.x),
+                                 threadGroupSize.y,
                                  threadGroupSize.z);
-            m_pCommand->AddUAVBarrier(m_pProbeOffsetIndexRT, false);
+            m_pCommand->AddUAVBarrier(m_pProbeOffsetBuffer, false);
         }
-        m_pCommand->AddBarrier(m_pProbeOffsetIndexRT,
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        m_pCommand->AddBarrier(*m_pProbeOffsetBuffer,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("GI/") + passName).c_str());
     }
     void GIPass::ProbeBlend()
@@ -1244,13 +1436,19 @@ namespace ElysiaRenderer
                                  m_pRayDataBuffer->GetResourceHeapIndex(),
                                  passID);
             m_pMaterial->SetUINT(ShaderIDs::g_IrradianceTexIndex,
-                                 m_pIrradianceRT->GetResourceHeapIndex(),
+                                 m_pIrradianceRT->GetUAVResourceHeapIndex(),
                                  passID);
             m_pMaterial->SetUINT(ShaderIDs::g_DistanceTexIndex,
                                  m_pDistanceRT->GetResourceHeapIndex(),
                                  passID);
             m_pMaterial->SetUINT(ShaderIDs::g_GIDataBufferIndex,
                                  m_pGIDataBuffer->GetResourceHeapIndex(),
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_ProbeStatesIndex,
+                                 m_pProbeStateBuffer->GetResourceHeapIndex(),
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_CascadeDataBufferIndex,
+                                 m_pCascadeDataBuffer->GetResourceHeapIndex(),
                                  passID);
             m_pMaterial->SetFloat4(ShaderIDs::g_RandomRotation, m_RandomRotation, passID);
             m_pMaterial->SetFloat(ShaderIDs::g_DDGIBlendWeight,
@@ -1265,27 +1463,23 @@ namespace ElysiaRenderer
             m_pMaterial->SetFloat(ShaderIDs::g_DDGIEncodingGamma,
                                   UserData::GetInstance().GIParameter.gamma,
                                   passID);
-            m_pMaterial->SetFloat4(ShaderIDs::g_GridSpacing,
-                                   Vector4(m_gridSpacing.x,
-                                           m_gridSpacing.y,
-                                           m_gridSpacing.z,
-                                           0.f),
-                                   passID);
             m_pMaterial->SetFloat4(ShaderIDs::g_GridDimensions,
-                                   Vector4(Grid_Dimensions.x,
-                                           Grid_Dimensions.y,
-                                           Grid_Dimensions.z,
+                                   Vector4(static_cast<float>(Grid_Dimensions.x),
+                                           static_cast<float>(Grid_Dimensions.y),
+                                           static_cast<float>(Grid_Dimensions.z),
                                            0.f),
                                    passID);
 
             SetSpaceResource(passData, PER_PASS_SPACE);
 
             m_pCommand->Dispatch(Grid_Dimensions.x,
-                                 Grid_Dimensions.y * Grid_Dimensions.z,
+                                 Grid_Dimensions.y * Grid_Dimensions.z * Cascade_Count,
                                  1);
             m_pCommand->AddUAVBarrier(m_pIrradianceRT, false);
         }
-        m_pCommand->AddBarrier(m_pIrradianceRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        m_pCommand->AddBarrier(m_pIrradianceRT,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
         m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("GI/") + passName).c_str());
     }
@@ -1311,10 +1505,16 @@ namespace ElysiaRenderer
                                  m_pIrradianceRT->GetResourceHeapIndex(),
                                  passID);
             m_pMaterial->SetUINT(ShaderIDs::g_DistanceTexIndex,
-                                 m_pDistanceRT->GetResourceHeapIndex(),
+                                 m_pDistanceRT->GetUAVResourceHeapIndex(),
                                  passID);
             m_pMaterial->SetUINT(ShaderIDs::g_GIDataBufferIndex,
                                  m_pGIDataBuffer->GetResourceHeapIndex(),
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_ProbeStatesIndex,
+                                 m_pProbeStateBuffer->GetResourceHeapIndex(),
+                                 passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_CascadeDataBufferIndex,
+                                 m_pCascadeDataBuffer->GetResourceHeapIndex(),
                                  passID);
             m_pMaterial->SetFloat4(ShaderIDs::g_RandomRotation, m_RandomRotation, passID);
             m_pMaterial->SetFloat(ShaderIDs::g_DDGIBlendWeight,
@@ -1329,64 +1529,77 @@ namespace ElysiaRenderer
             m_pMaterial->SetFloat(ShaderIDs::g_DDGIEncodingGamma,
                                   UserData::GetInstance().GIParameter.gamma,
                                   passID);
-            m_pMaterial->SetFloat4(ShaderIDs::g_GridSpacing,
-                                   Vector4(m_gridSpacing.x,
-                                           m_gridSpacing.y,
-                                           m_gridSpacing.z,
-                                           0.f),
-                                   passID);
             m_pMaterial->SetFloat4(ShaderIDs::g_GridDimensions,
-                                   Vector4(Grid_Dimensions.x,
-                                           Grid_Dimensions.y,
-                                           Grid_Dimensions.z,
+                                   Vector4(static_cast<float>(Grid_Dimensions.x),
+                                           static_cast<float>(Grid_Dimensions.y),
+                                           static_cast<float>(Grid_Dimensions.z),
                                            0.f),
                                    passID);
 
             SetSpaceResource(passData, PER_PASS_SPACE);
 
             m_pCommand->Dispatch(Grid_Dimensions.x,
-                                 Grid_Dimensions.y * Grid_Dimensions.z,
+                                 Grid_Dimensions.y * Grid_Dimensions.z * Cascade_Count,
                                  1);
             m_pCommand->AddUAVBarrier(m_pDistanceRT, false);
         }
-        m_pCommand->AddBarrier(m_pDistanceRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        m_pCommand->AddBarrier(m_pDistanceRT,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
         m_pGPUTimer->GetTimeStamp(m_pCommand->GetCommandList(), (std::string("GI/") + passName).c_str());
     }
 
     void GIPass::GenerateTLAS(const std::vector<Entity*>& entities)
     {
-        UINT64 entityCount = entities.size();
+        const UINT64 entityCount = entities.size();
         if (!entityCount)
             return;
 
-        // 定义实例描述符 (Instance Desc)
-        std::vector<std::string> instanceNames(entityCount);
-        std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instanceDescs(entityCount);
+        // Reuse persistent instance desc array (no per-rebuild heap allocation or unused string copies).
+        m_tlasInstanceDescs.resize(entityCount);
+        m_AABBDatas.clear();
+        m_AABBDatas.reserve(entityCount);
         for (UINT64 i = 0; i < entityCount; ++i)
         {
-            const Entity* entity = entities[i];
-            instanceNames[i] = std::string(entity->name.c_str());
-            instanceDescs[i].InstanceMask = 0xFF;                                         // 与 TraceRay 的 mask 匹配
-            // BLAS has one geometry. InstanceID() + GeometryIndex() must land on this entity.
-            instanceDescs[i].InstanceID = static_cast<UINT>(i);
-            instanceDescs[i].InstanceContributionToHitGroupIndex = static_cast<UINT>(i);
-            instanceDescs[i].Flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
+            Entity* entity = entities[i];
+            entity->UpdateWorldAABB();
+            const auto aabb = entity->GetWorldAABB();
+            m_AABBDatas.emplace_back(AABBData
+            {
+                .Min = aabb.Center - aabb.Extents,
+                .Max = aabb.Center + aabb.Extents,
+            });
 
-            auto entityWorld_M = entity->transform.GetWorldMatrix();
+            auto& desc = m_tlasInstanceDescs[i];
+            desc.InstanceMask = 0xFF;
+            // BLAS has one geometry; InstanceID() + GeometryIndex() lands directly on this entity.
+            desc.InstanceID = static_cast<UINT>(i);
+            desc.InstanceContributionToHitGroupIndex = static_cast<UINT>(i);
+            desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
+
+            const auto entityWorld_M = entity->transform.GetWorldMatrix();
             for (int row = 0; row < 3; ++row)
             {
                 for (int col = 0; col < 4; ++col)
                 {
-                    instanceDescs[i].Transform[row][col] = entityWorld_M.m[row][col];
+                    desc.Transform[row][col] = entityWorld_M.m[row][col];
                 }
             }
-            instanceDescs[i].AccelerationStructure = entity->GetBLASBuffer()->GetGPUAddress();
+            desc.AccelerationStructure = entity->GetBLASBuffer()->GetGPUAddress();
         }
 
-        size_t bufferSize = sizeof(D3D12_RAYTRACING_INSTANCE_DESC) * entityCount;
+        if (m_pStaticAABBDataBuffer)
+        {
+            const size_t aabbCopyCount = std::min(m_AABBDatas.size(),
+                                                  static_cast<size_t>(Max_RenderItem_Count));
+            memcpy(m_pStaticAABBDataBuffer->GetMappedBuffer(),
+                   m_AABBDatas.data(),
+                   sizeof(AABBData) * aabbCopyCount);
+        }
 
-        // 创建并填充 Instance Upload Buffer
+        const size_t bufferSize = sizeof(D3D12_RAYTRACING_INSTANCE_DESC) * entityCount;
+
         if (!m_pTLASUploadBuffer || m_pTLASUploadBuffer->GetResourceDesc().Width < bufferSize)
         {
             BufferManager::GetInstance().DestoryBuffer(m_pTLASUploadBuffer);
@@ -1398,13 +1611,12 @@ namespace ElysiaRenderer
                 .viewFlags = GPUResourceFlags::None,
                 .accessFlags = BufferAccessFlags::HostWritable,
                 .isRawAccess = false,
-                .InitData = instanceDescs.data(),
+                .InitData = m_tlasInstanceDescs.data(),
             });
         }
         else
         {
-            // 如果 Buffer 已经够大，直接更新内容即可（Map/Unmap 或直接使用之前映射过的指针）
-            memcpy(m_pTLASUploadBuffer->GetMappedBuffer(), instanceDescs.data(), bufferSize);
+            memcpy(m_pTLASUploadBuffer->GetMappedBuffer(), m_tlasInstanceDescs.data(), bufferSize);
         }
 
         // 获取 TLAS Prebuild Info
@@ -1463,8 +1675,6 @@ namespace ElysiaRenderer
         m_pCommand->GetCommandList()->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
         m_pCommand->AddUAVBarrier(m_pTLASBuffer);
         m_pCommand->FlushBarrier();
-
-        //DebugDumpTLASInstances(instanceDescs, instanceNames);
     }
 
     ComPtr<IDxcBlob> GIPass::CompileRaytracingLibrary(const std::wstring& fileName)
@@ -1718,8 +1928,17 @@ namespace ElysiaRenderer
 
     void GIPass::BuildRaytracingShaderTable(size_t entityCount)
     {
-        if (m_raytracingSbtReady || !m_pRTPSO)
+        if (!m_pRTPSO || entityCount == 0)
             return;
+        if (m_raytracingSbtReady && m_sbtHitGroupCapacity >= entityCount)
+            return;
+
+        if (m_raytracingSbtReady)
+        {
+            // Wait for in-flight frames before replacing the existing SBT GPU resource.
+            m_pDevice->WaitForIdle();
+            m_stbHelper.Clear();
+        }
 
         ComPtr<ID3D12StateObjectProperties> raytracingProperties;
         ElysiaHelper::ThrowIfFailed(m_pRTPSO.As(&raytracingProperties));
@@ -1731,6 +1950,7 @@ namespace ElysiaRenderer
             m_stbHelper.AddHitGroup(raytracingProperties->GetShaderIdentifier(L"OpaqueHitGroup"));
 
         m_stbHelper.Build(m_pDevice->GetDevice(), m_pRTPSO.Get());
+        m_sbtHitGroupCapacity = entityCount;
         m_raytracingSbtReady = true;
     }
     void GIPass::CreateDXRRootSignature(ID3D12Device* pDevice)
