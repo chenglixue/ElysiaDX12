@@ -2,32 +2,27 @@
 #include "../public/VSMShadowTechnique.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 
 #include "Editor/public/UserData.h"
 #include "Programs/public/PIXHelper.h"
 #include "Runtime/Core/public/DX12GraphicsContext.h"
+#include "Runtime/Core/public/DX12Shader.h"
 #include "Runtime/Engine/public/FrameContext.h"
 #include "Runtime/RenderCore/public/BufferManager.h"
 #include "Runtime/RenderCore/public/DX12Camera.h"
 #include "Runtime/RenderCore/public/DX12Light.h"
 #include "Runtime/RenderCore/public/LightManager.h"
+#include "Runtime/RenderCore/public/PSOManager.h"
 #include "Runtime/RenderCore/public/RenderTargetManager.h"
 #include "Runtime/RenderCore/public/RenderTexture.h"
+#include "Runtime/RenderCore/public/ShaderVariantManager.h"
 
 namespace ElysiaRenderer
 {
     using namespace ElysiaHelper;
 
-    static Vector3 ComputeStableLightUp(const Vector3& lightDir, const Vector3& previousUp)
-    {
-        Vector3 up = previousUp - lightDir * previousUp.Dot(lightDir);
-        if (up.LengthSquared() < 1.e-6f)
-            up = std::abs(lightDir.y) < 0.99f ? Vector3::UnitY : Vector3::UnitX;
-        up.Normalize();
-        return up;
-    }
+    static constexpr int CLEAR_TABLE_GROUP_SIZE = 8;
 
     VSMShadowTechnique::~VSMShadowTechnique()
     {
@@ -38,6 +33,11 @@ namespace ElysiaRenderer
     {
         assert(pDevice != nullptr);
         m_pDevice = pDevice;
+
+        std::vector<ElysiaCore::ShaderPass> shaderPasses(std::begin(PassData), std::end(PassData));
+        shaderPasses[CLEAR_TABLE_PASS].Environment.SetDefine(L"CLEAR_TABLE_GROUP_SIZE", CLEAR_TABLE_GROUP_SIZE);
+        m_pMaterial = std::make_unique<Material>(m_pDevice, shaderPasses);
+
         AllocateResources();
         UpdatePipeline();
     }
@@ -45,6 +45,7 @@ namespace ElysiaRenderer
     void VSMShadowTechnique::Deactivate()
     {
         ReleaseResources();
+        m_pMaterial.reset();
         m_pDevice = nullptr;
     }
 
@@ -59,9 +60,9 @@ namespace ElysiaRenderer
         const UINT desiredPoolPagesX = GetVSMPhysicalPoolPagesPerAxis(vsmParam.physicalPool);
 
         if (m_pPageTableRT != nullptr &&
-            desiredClipmapCount == m_clipmapCount &&
-            desiredDimPages == m_dimPages &&
-            desiredPoolPagesX == m_physPoolPagesX)
+            desiredClipmapCount == m_virtualShadowMap.ClipmapCount &&
+            desiredDimPages == m_virtualShadowMap.DimPages &&
+            desiredPoolPagesX == m_virtualShadowMap.PhysPoolPagesPerAxis)
         {
             return;
         }
@@ -73,19 +74,42 @@ namespace ElysiaRenderer
 
     void VSMShadowTechnique::UpdatePipeline()
     {
+        if (!m_pMaterial)
+            return;
+
+        for (UINT i = 0; i < VSM_PASS_COUNT; ++i)
+        {
+            std::vector<std::wstring> enableKeywords{};
+
+            auto passID = PassID(i);
+            auto& passData = m_pMaterial->GetPassData(passID);
+            auto VariantManager = passData.pShader->GetVariantManager();
+            passData.pCurrVariantData = &VariantManager->GetOrCompileVariantByNames(enableKeywords);
+
+            passData.pPipelineStateObject =
+                PSOManager::GetInstance().GetComputePipelineState(
+                    m_pDevice,
+                    m_pMaterial.get(),
+                    passID);
+        }
     }
 
     void VSMShadowTechnique::AllocateResources()
     {
-        const auto& vsmParam = UserData::GetInstance().vsmParameter;
-        m_clipmapCount = ClampVSMClipmapCount(vsmParam.clipmapCount);
-        m_dimPages = GetVSMDimPages(vsmParam.virtualPageDim);
-        m_physPoolPagesX = GetVSMPhysicalPoolPagesPerAxis(vsmParam.physicalPool);
-        m_maxPhysPages = m_physPoolPagesX * m_physPoolPagesX;
 
-        const UINT64 pageTableWidth = m_dimPages;
-        const UINT64 pageTableHeight = static_cast<UINT64>(m_dimPages) * m_clipmapCount;
-        const UINT64 physPoolResolution = static_cast<UINT64>(m_physPoolPagesX) * kVSMPageSize;
+        const FVirtualShadowMapClipmapConfig clipmapConfig = FVirtualShadowMapClipmapConfig::GetGlobal();
+        const UINT physPoolPagesX =
+            GetVSMPhysicalPoolPagesPerAxis(UserData::GetInstance().vsmParameter.physicalPool);
+
+        m_virtualShadowMap.Configure(
+            clipmapConfig.FirstLevel,
+            clipmapConfig.ClipmapCount,
+            clipmapConfig.DimPages,
+            physPoolPagesX);
+
+        const UINT64 pageTableWidth = m_virtualShadowMap.GetPageTableWidth();
+        const UINT64 pageTableHeight = m_virtualShadowMap.GetPageTableHeight();
+        const UINT64 physPoolResolution = m_virtualShadowMap.GetPhysicalPoolResolution();
 
         auto& rtManager = RenderTargetManager::GetInstance();
         m_pPageTableRT = rtManager.CreateRWRenderTexture(
@@ -129,21 +153,21 @@ namespace ElysiaRenderer
             .isRawAccess = false,
         });
 
-        m_cascades.assign(m_clipmapCount, VSMCascadeData{});
-        m_prevSnapCoords.assign(m_clipmapCount, Int64Point{});
-        m_bHasPrevSnap = false;
+        m_cascades.assign(m_virtualShadowMap.ClipmapCount, VSMCascadeData{});
 
         char logBuf[256];
         std::snprintf(
             logBuf,
             sizeof(logBuf),
-            "[VSM] Allocated resources: Clipmaps=%u, PageTable=%ux%u, PhysicalPool=%ux%u (%u pages).\n",
-            m_clipmapCount,
+            "[VSM] Allocated resources: Levels=%d..%d (%u), PageTable=%ux%u, PhysicalPool=%ux%u (%u pages).\n",
+            m_virtualShadowMap.FirstLevel,
+            m_virtualShadowMap.GetLastLevel(),
+            m_virtualShadowMap.ClipmapCount,
             static_cast<UINT>(pageTableWidth),
             static_cast<UINT>(pageTableHeight),
             static_cast<UINT>(physPoolResolution),
             static_cast<UINT>(physPoolResolution),
-            m_maxPhysPages);
+            m_virtualShadowMap.MaxPhysicalPages);
         OutputDebugStringA(logBuf);
     }
 
@@ -169,90 +193,30 @@ namespace ElysiaRenderer
         m_pCascadeBuffer.reset();
         m_pAllocCounterBuffer.reset();
         m_cascades.clear();
-        m_prevSnapCoords.clear();
-        m_bHasPrevSnap = false;
     }
 
     void VSMShadowTechnique::UpdateClipmaps(const DX12Camera& camera, const DX12Light& mainLight)
     {
-        if (!m_pCascadeBuffer || m_cascades.empty())
+        if (!m_pCascadeBuffer)
             return;
 
-        const auto& vsmParam = UserData::GetInstance().vsmParameter;
-        const int firstLevel = ClampVSMFirstLevel(vsmParam.firstLevel);
-        const float minZHalfRange = MathHelper::Max(vsmParam.minZHalfRange, 10.0f);
-
-        const UINT virtualRes = m_dimPages * kVSMPageSize;
-        const int64_t snapStepPages = static_cast<int64_t>(MathHelper::Max(m_dimPages / 4u, 1u));
-        for (UINT c = 0; c < m_clipmapCount; ++c)
+        const FVirtualShadowMapClipmapConfig clipmapConfig = FVirtualShadowMapClipmapConfig::GetGlobal();
+        if (clipmapConfig.ClipmapCount != m_virtualShadowMap.ClipmapCount ||
+            clipmapConfig.DimPages != m_virtualShadowMap.DimPages)
         {
-            const int absoluteLevel = firstLevel + static_cast<int>(c);
-            const float levelRadius = std::pow(2.0f, static_cast<float>(absoluteLevel + 1));
-
-            Vector3 lightDir = mainLight.GetLightDir();
-            lightDir.Normalize();
-            m_lightUp = ComputeStableLightUp(lightDir, m_lightUp);
-
-            const Matrix lightViewMat = Matrix::CreateLookAt(-lightDir, Vector3::Zero, m_lightUp);
-            const Matrix lightViewInv = lightViewMat.Invert();
-            const Vector3 camPosLS = Vector3::Transform(camera.GetPosition(), lightViewMat);
-
-            const float halfLevelDim = 2.0f * levelRadius;
-            const float fullLevelDim = 2.0f * halfLevelDim; // 4 * levelRadius
-            const float pageWorldSize = fullLevelDim / static_cast<float>(m_dimPages);
-            const float texelWorldSize = fullLevelDim / static_cast<float>(virtualRes);
-            const float snapStepWorld = static_cast<float>(snapStepPages) * pageWorldSize;
-
-            const int64_t snapX = static_cast<int64_t>(std::floor(camPosLS.x / snapStepWorld + 0.5f));
-            const int64_t snapY = static_cast<int64_t>(std::floor(camPosLS.y / snapStepWorld + 0.5f));
-
-            const float centerX = static_cast<float>(snapX) * snapStepWorld;
-            const float centerY = static_cast<float>(snapY) * snapStepWorld;
-            const float zHalfRange = MathHelper::Max(minZHalfRange, levelRadius * 4.0f);
-
-            const float nearZ = camPosLS.z - zHalfRange;
-            const float farZ = camPosLS.z + zHalfRange;
-            const Matrix lightProjMat = Matrix::CreateOrthographicOffCenter(
-                centerX - halfLevelDim,
-                centerX + halfLevelDim,
-                centerY - halfLevelDim,
-                centerY + halfLevelDim,
-                nearZ,
-                farZ);
-
-            const Vector3 snappedCenterWS = Vector3::Transform(
-                Vector3(centerX, centerY, camPosLS.z),
-                lightViewInv);
-
-            // Cross-frame page offset in D3D12 UV/page coordinates (u = 0.5 + 0.5*x, v = 0.5 - 0.5*y):
-            // shifting center +X moves static points -vPage.x; shifting center +Y moves them +vPage.y.
-            int64_t pageDeltaX = 0;
-            int64_t pageDeltaY = 0;
-            if (m_bHasPrevSnap && c < m_prevSnapCoords.size())
-            {
-                pageDeltaX = (m_prevSnapCoords[c].x - snapX) * snapStepPages;
-                pageDeltaY = (snapY - m_prevSnapCoords[c].y) * snapStepPages;
-            }
-            m_prevSnapCoords[c] = {snapX, snapY};
-
-            m_cascades[c].LightViewProj = lightViewMat * lightProjMat;
-            m_cascades[c].WorldCenterAndRadius = Vector4(
-                snappedCenterWS.x,
-                snappedCenterWS.y,
-                snappedCenterWS.z,
-                levelRadius);
-            m_cascades[c].PageOffsetAndBias = Vector4(
-                static_cast<float>(pageDeltaX),
-                static_cast<float>(pageDeltaY),
-                texelWorldSize,
-                zHalfRange);
+            return;
         }
 
-        m_bHasPrevSnap = true;
+        m_clipmap.Update(camera, mainLight, m_virtualShadowMap, clipmapConfig);
+        m_clipmap.FillCascadeData(m_cascades);
 
-        memcpy(m_pCascadeBuffer->GetMappedBuffer(),
-               m_cascades.data(),
-               m_cascades.size() * sizeof(VSMCascadeData));
+        const size_t copyCount = std::min(m_cascades.size(), static_cast<size_t>(kVSMMaxClipmapCount));
+        if (copyCount > 0)
+        {
+            memcpy(m_pCascadeBuffer->GetMappedBuffer(),
+                   m_cascades.data(),
+                   copyCount * sizeof(VSMCascadeData));
+        }
     }
 
     void VSMShadowTechnique::Execute(ShadowEvalContext& ctx)
@@ -275,9 +239,51 @@ namespace ElysiaRenderer
             ctx.clearShadowMaskToLit(ctx.pShadowMaskRT);
         }
 
+        ClearTable(ctx);
+
         if (ctx.pGPUTimer)
         {
             ctx.pGPUTimer->GetTimeStamp(ctx.pCommand->GetCommandList(), "Shadow/VSM");
         }
+    }
+
+    void VSMShadowTechnique::ClearTable(ShadowEvalContext& ctx)
+    {
+        auto* command = ctx.pCommand;
+        auto* material = m_pMaterial.get();
+        auto passID = CLEAR_TABLE_PASS;
+
+        const UINT dimPages = m_virtualShadowMap.DimPages;
+        const UINT clipmapCount = m_virtualShadowMap.ClipmapCount;
+
+        auto& passData = m_pMaterial->GetPassData(passID);
+        const char* passName = passData.Name.c_str();
+        PIXHelper pix(ctx.pCommand->GetCommandList(), passName);
+
+        PipelineInfo pipelineStateData{};
+        pipelineStateData.m_pipelineStateObject = passData.pPipelineStateObject;
+        ctx.pCommand->SetPipeline(pipelineStateData);
+        ctx.bindSpaceResource(m_pMaterial.get(), passData, PER_FRAME_SPACE);
+
+        command->AddBarrier(m_pPageRequestRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
+        command->AddBarrier(m_pPageTableRT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false);
+        command->AddBarrier(m_pAllocCounterBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+        material->SetUINT(ShaderIDs::g_ClipmapCount, clipmapCount);
+        material->SetUINT(ShaderIDs::g_DimPages, dimPages);
+        material->SetUINT(ShaderIDs::g_PageRequestUAV, m_pPageRequestRT->GetUAVResourceHeapIndex());
+        material->SetUINT(ShaderIDs::g_PageTableUAV, m_pPageTableRT->GetUAVResourceHeapIndex());
+        material->SetUINT(ShaderIDs::g_AllocCounterUAV, m_pAllocCounterBuffer->GetUAVResourceHeapIndex());
+        ctx.bindSpaceResource(m_pMaterial.get(), passData, PER_PASS_SPACE);
+
+        const auto groupSize = passData.GetKernelThreadGroupSizes();
+        ctx.pCommand->Dispatch2D(dimPages, dimPages * clipmapCount, groupSize.x, groupSize.y);
+
+        command->AddUAVBarrier(m_pPageRequestRT, false);
+        command->AddUAVBarrier(m_pPageTableRT, false);
+        command->AddUAVBarrier(m_pAllocCounterBuffer);
+
+        if (ctx.pGPUTimer)
+            ctx.pGPUTimer->GetTimeStamp(ctx.pCommand->GetCommandList(), (std::string("Shadow/VSM") + passName).c_str());
     }
 }

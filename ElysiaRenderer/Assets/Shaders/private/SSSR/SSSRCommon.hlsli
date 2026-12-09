@@ -5,13 +5,7 @@
 
 bool SSSR_IsThreadOutWorkArea(UINT2 ThreadPos, float4 AreaSize)
 {
-    BRANCH
-    if (ThreadPos.x >= AreaSize.x || ThreadPos.y >= AreaSize.y)
-    {
-        return true;
-    }
-
-    return false;
+    return IsThreadOutWorkArea(ThreadPos, AreaSize);
 }
 
 uint SSSR_BitfieldExtract(uint src, uint off, uint bits)

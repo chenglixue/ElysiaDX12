@@ -73,17 +73,6 @@ float GlobalExposureScale()
     return exposure[0].r;
 }
 
-bool IsThreadOutWorkArea(UINT2 ThreadPos, float4 AreaSize) 
-{
-    BRANCH
-    if (ThreadPos.x >= AreaSize.x || ThreadPos.y >= AreaSize.y || ThreadPos.x < 0 || ThreadPos.y < 0)
-    {
-        return true;
-    }
-
-    return false;
-}
-
 float3 SetupGetLuminances(float3 SceneColor)
 {
     float SceneLuminance = Rec709Luminance(SceneColor);

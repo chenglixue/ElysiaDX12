@@ -55,10 +55,10 @@ namespace ElysiaRenderer
 
     inline constexpr UINT kVSMPageSize = VSM_PAGE_SIZE;
     inline constexpr UINT kVSMLog2PageSize = VSM_LOG2_PAGE_SIZE;
-    inline constexpr UINT kVSMMinClipmapCount = 1u;
-    inline constexpr UINT kVSMMaxClipmapCount = 12u;
-    inline constexpr int kVSMMinFirstLevel = -4;
-    inline constexpr int kVSMMaxFirstLevel = 16;
+    inline constexpr UINT kVSMMinClipmapCount = VSM_MIN_CLIPMAP_COUNT;
+    inline constexpr UINT kVSMMaxClipmapCount = VSM_MAX_CLIPMAP_COUNT;
+    inline constexpr int kVSMMinFirstLevel = VSM_MIN_FIRST_LEVEL;
+    inline constexpr int kVSMMaxFirstLevel = VSM_MAX_FIRST_LEVEL;
 
     // Per-clipmap virtual page dimension (pages per axis; virtual resolution = dim * 128).
     enum class VSMVirtualPageDim : uint32_t
@@ -153,7 +153,7 @@ namespace ElysiaRenderer
             return 128u;
         case VSMVirtualPageDim::Pages32_4K:
         default:
-            return VSM_DIM_PAGES;
+            return VSM_DEFAULT_DIM_PAGES;
         }
     }
 

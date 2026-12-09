@@ -8,7 +8,7 @@
 #define VSM_PAGE_SIZE         128u
 #define VSM_LOG2_PAGE_SIZE    7u
 #define VSM_PAGE_SIZE_MASK    127u
-#define VSM_MAX_CLIPMAP_COUNT 12u
+#define VSM_MAX_CLIPMAP_COUNT 16u
 
 // Standard-Z (near 0.0, far 1.0): clear physical depth pages to asuint(1.0f) and write with InterlockedMin.
 #define VSM_DEPTH_CLEAR_UINT  0x3F800000u

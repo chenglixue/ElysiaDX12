@@ -18,17 +18,6 @@ cbuffer PassConstant : register(b0, perPassSpace)
 
 #define SPD_THREAD_GROUP [numthreads(SSSR_SPD_GROUP_SIZE, SSSR_SPD_GROUP_SIZE, 1)]
 
-bool IsThreadOutWorkArea(UINT2 ThreadPos, float4 AreaSize) 
-{
-    BRANCH
-    if (ThreadPos.x >= AreaSize.x || ThreadPos.y >= AreaSize.y || ThreadPos.x < 0 || ThreadPos.y < 0)
-    {
-        return true;
-    }
-
-    return false;
-}
-
 // --------------------------------------------------------------------------------------- Copy RT ---------------------------------------------------------------------------------------
 void Elysia_Save_Copy_Tex(UINT2 WritePos, float Value)
 {

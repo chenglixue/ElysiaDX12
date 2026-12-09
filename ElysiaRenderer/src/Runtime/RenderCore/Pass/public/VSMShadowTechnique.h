@@ -1,8 +1,12 @@
 #pragma once
-#include <cstdint>
 #include <vector>
+
+#include "BasePass.h"
 #include "IShadowTechnique.h"
 #include "Runtime/Core/public/BufferUtility.h"
+#include "Runtime/RenderCore/public/RenderResource.h"
+#include "Runtime/RenderCore/public/VSM/FVirtualShadowMap.h"
+#include "Runtime/RenderCore/public/VSM/VirtualShadowMapClipmap.h"
 
 namespace ElysiaRenderer
 {
@@ -11,14 +15,7 @@ namespace ElysiaRenderer
     class VSMShadowTechnique : public IShadowTechnique
     {
     public:
-        struct alignas(16) VSMCascadeData
-        {
-            Matrix LightViewProj; // World -> Light Clip (Standard-Z: near 0.0, far 1.0)
-            Vector4 WorldCenterAndRadius; // xyz = snapped world center, w = flip radius R_c (ortho half-extent = 2 * R_c)
-            Vector4 PageOffsetAndBias;
-            // xy = D3D12 integer page delta from previous frame (newVPage - oldVPage), z = texel world width, w = zHalfRange
-        };
-        static_assert(sizeof(VSMCascadeData) == 96, "VSMCascadeData must match VSMCommon.hlsli layout");
+        using VSMCascadeData = ElysiaRenderer::VSMCascadeData;
 
         VSMShadowTechnique() = default;
         virtual ~VSMShadowTechnique() override;
@@ -44,29 +41,49 @@ namespace ElysiaRenderer
             return nullptr;
         }
 
+        int GetFirstLevel() const noexcept
+        {
+            return m_virtualShadowMap.FirstLevel;
+        }
+
+        int GetLastLevel() const noexcept
+        {
+            return m_virtualShadowMap.GetLastLevel();
+        }
+
         UINT GetClipmapCount() const noexcept
         {
-            return m_clipmapCount;
+            return m_virtualShadowMap.ClipmapCount;
         }
 
         UINT GetDimPages() const noexcept
         {
-            return m_dimPages;
+            return m_virtualShadowMap.DimPages;
         }
 
         UINT GetVirtualResolution() const noexcept
         {
-            return m_dimPages * kVSMPageSize;
+            return m_virtualShadowMap.GetVirtualResolution();
         }
 
         UINT GetPhysicalPoolPagesPerAxis() const noexcept
         {
-            return m_physPoolPagesX;
+            return m_virtualShadowMap.PhysPoolPagesPerAxis;
         }
 
         UINT GetMaxPhysicalPages() const noexcept
         {
-            return m_maxPhysPages;
+            return m_virtualShadowMap.MaxPhysicalPages;
+        }
+
+        const FVirtualShadowMap& GetVirtualShadowMap() const noexcept
+        {
+            return m_virtualShadowMap;
+        }
+
+        const FVirtualShadowMapClipmap& GetClipmap() const noexcept
+        {
+            return m_clipmap;
         }
 
         RenderTexture* GetPageTableRT() const noexcept
@@ -95,10 +112,17 @@ namespace ElysiaRenderer
         }
 
     private:
-        struct Int64Point
+#define VSM_PASS_LIST(X) \
+        X(CLEAR_TABLE_PASS,         "public\\VSM\\ClearTable.hlsl",               true,  ClearTablesCS)
+        DECLARE_SHADER_PASSES(VSM_PASS_LIST, VSM_PASS_COUNT);
+#undef VSM_PASS_LIST
+        struct ShaderIDs
         {
-            int64_t x = 0;
-            int64_t y = 0;
+            static inline const size_t g_ClipmapCount = PropertyToID(L"g_ClipmapCount");
+            static inline const size_t g_DimPages = PropertyToID(L"g_DimPages");
+            static inline const size_t g_PageRequestUAV = PropertyToID(L"g_PageRequestUAV");
+            static inline const size_t g_PageTableUAV = PropertyToID(L"g_PageTableUAV");
+            static inline const size_t g_AllocCounterUAV = PropertyToID(L"g_AllocCounterUAV");
         };
 
         static constexpr const wchar_t* kPageTableRTName = L"VSM Page Table RT";
@@ -107,10 +131,10 @@ namespace ElysiaRenderer
 
         ElysiaCore::DX12Device* m_pDevice = nullptr;
 
-        UINT m_clipmapCount = 4u;
-        UINT m_dimPages = 32u;
-        UINT m_physPoolPagesX = 16u;
-        UINT m_maxPhysPages = 256u;
+        std::unique_ptr<Material> m_pMaterial = nullptr;
+
+        FVirtualShadowMap m_virtualShadowMap{};
+        FVirtualShadowMapClipmap m_clipmap{};
 
         // Per-clipmap virtual page table [dimPages x (dimPages * clipmapCount)], DXGI_FORMAT_R32_UINT.
         RenderTexture* m_pPageTableRT = nullptr;
@@ -125,12 +149,12 @@ namespace ElysiaRenderer
         ElysiaCore::BufferHandle m_pAllocCounterBuffer;
 
         std::vector<VSMCascadeData> m_cascades;
-        std::vector<Int64Point> m_prevSnapCoords;
-        bool m_bHasPrevSnap = false;
-        Vector3 m_lightUp = Vector3::UnitY;
 
         void AllocateResources();
         void ReleaseResources();
+
         void UpdateClipmaps(const DX12Camera& camera, const DX12Light& mainLight);
+
+        void ClearTable(ShadowEvalContext& ctx);
     };
 }

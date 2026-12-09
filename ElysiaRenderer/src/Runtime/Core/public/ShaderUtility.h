@@ -41,7 +41,7 @@ namespace ElysiaCore
         D3D12_RASTERIZER_DESC RasterizerDesc;
         D3D12_BLEND_DESC BlendDesc;
         D3D12_DEPTH_STENCIL_DESC DepthStencilDesc;
-        // Compile-time -D macros for this pass (UE ModifyCompilationEnvironment).
+        // Compile-time -D macros for this pass
         ShaderCompilationEnvironment Environment;
     };
 
@@ -61,7 +61,7 @@ namespace ElysiaCore
         {
             UINT SpaceID = 0;
             UINT StartOffset; // Offset in constant buffer's backing store
-            UINT Size;        // Size of variable (in bytes)
+            UINT Size; // Size of variable (in bytes)
             size_t Name;
         };
 
@@ -78,6 +78,7 @@ namespace ElysiaCore
         struct ComputeGroupSize
         {
             UINT X = 0, Y = 0, Z = 0;
+
             bool IsValid() const
             {
                 return X > 0;
@@ -110,10 +111,12 @@ namespace ElysiaCore
                 ThreadGroupSize = data.ThreadGroupSize;
             }
         }
+
         bool HasCBufferMember(UINT32 spaceID, const size_t hashName) const
         {
             return cbuffers.at(spaceID).members.contains(hashName);
         }
+
         ShaderConstantVariableDesc FindCBufferMember(UINT32 spaceID, const size_t hashName) const
         {
             return cbuffers.at(spaceID).members.at(hashName);
@@ -153,7 +156,6 @@ namespace ElysiaCore
         {
         }
 
-        // �ƶ����캯��
         ShaderVariantData(ShaderVariantData&& other) noexcept
             : KeywordSet(std::move(other.KeywordSet)),
               StageShaders(std::move(other.StageShaders)),

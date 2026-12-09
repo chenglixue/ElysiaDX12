@@ -233,4 +233,19 @@ struct BxDFContext
     float YoH;
 };
 
+bool IsThreadOutWorkArea(UINT2 ThreadPos, UINT2 AreaSize)
+{
+    return ThreadPos.x >= AreaSize.x || ThreadPos.y >= AreaSize.y;
+}
+
+bool IsThreadOutWorkArea(UINT2 ThreadPos, float2 AreaSize)
+{
+    return (float)ThreadPos.x >= AreaSize.x || (float)ThreadPos.y >= AreaSize.y;
+}
+
+bool IsThreadOutWorkArea(UINT2 ThreadPos, float4 AreaSize)
+{
+    return IsThreadOutWorkArea(ThreadPos, AreaSize.xy);
+}
+
 #endif
