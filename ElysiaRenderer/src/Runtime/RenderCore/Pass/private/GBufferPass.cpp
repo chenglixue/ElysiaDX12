@@ -537,6 +537,7 @@ namespace ElysiaRenderer
         m_currMatrixVP = viewMatrix * projMatrix;
         m_currMatrixVP_I = m_currMatrixVP.Invert();
         m_currJitterMatrixVP = viewMatrix * m_jitterMatrixProj;
+        TAAData::Curr_Jitter_ViewProj_I = m_currJitterMatrixVP.Invert();
     }
 
     void GBufferPass::UploadSceneData(const std::vector<RenderItem>& renderItems, UINT itemCount)

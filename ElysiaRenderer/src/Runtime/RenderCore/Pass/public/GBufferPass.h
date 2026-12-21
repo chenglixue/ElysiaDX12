@@ -33,6 +33,7 @@ namespace ElysiaRenderer
             static inline Matrix Pre_View_I_M;
             static inline Matrix Pre_Proj_I_M;
             static inline Matrix Pre_ViewProj_I_M;
+            static inline Matrix Curr_Jitter_ViewProj_I = Matrix::Identity;
         };
 
         static inline Vector2 m_currJitterUV, m_preJitterUV;

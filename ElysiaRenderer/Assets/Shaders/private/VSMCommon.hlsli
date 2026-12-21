@@ -1,4 +1,4 @@
-#ifndef VSM_COMMON_HLSLI
+﻿#ifndef VSM_COMMON_HLSLI
 #define VSM_COMMON_HLSLI
 
 // Shared Virtual Shadow Map definitions (Standard-Z: near = 0.0, far = 1.0).
@@ -34,6 +34,7 @@ uint2 VSMGetPageTableCoord(uint clipmapIdx, uint2 vPage, uint dimPages)
     return uint2(vPage.x, clipmapIdx * dimPages + vPage.y);
 }
 
+// 打包：把 (physPage.x, physPage.y, 要不要重画, 有效=1) 拼成 1 个 uint 存进页表
 uint VSMEncodePageTable(uint2 physPage, bool bNeedsRender)
 {
     return (physPage.x & 0x3FFu)
@@ -42,11 +43,13 @@ uint VSMEncodePageTable(uint2 physPage, bool bNeedsRender)
          | (bNeedsRender ? VSM_PT_DIRTY_BIT : 0u);
 }
 
+// 拆包：从页表项 entry 里拆回坐标和标志（返回值 = 是否已分配到物理槽）
 bool VSMDecodePageTable(uint entry, out uint2 physPage, out bool bNeedsRender)
 {
+    // & 0x3FFu 只留低 10 位（0..1023）；>> 10u 把第 10..19 位的 Y 移回低位
     physPage     = uint2(entry & 0x3FFu, (entry >> 10u) & 0x3FFu);
-    bNeedsRender = (entry & VSM_PT_DIRTY_BIT) != 0u;
-    return (entry & VSM_PT_VALID_BIT) != 0u;
+    bNeedsRender = (entry & VSM_PT_DIRTY_BIT) != 0u; // 第 30 位：本帧要不要画深度
+    return (entry & VSM_PT_VALID_BIT) != 0u;         // 第 31 位：这一页有没有效
 }
 
 uint2 VSMPhysIndexToPage(uint idx, uint physPoolPagesX)
@@ -54,11 +57,6 @@ uint2 VSMPhysIndexToPage(uint idx, uint physPoolPagesX)
     return uint2(idx % physPoolPagesX, idx / physPoolPagesX);
 }
 
-// Select clipmap level index by distance from camera plus UE-style ResolutionLodBiasDirectional.
-// AbsoluteLevel = floor(log2(dist) + resolutionLodBias), ClipmapIndex = clamp(AbsoluteLevel - firstLevel, 0, clipmapCount - 1).
-// Because floor rounds down, absolute level L handles dist up to flip radius R(L) = 2^(L + 1);
-// UpdateClipmaps allocates HalfLevelDim = 2 * R(L) with snap step R(L) (margin >= 1.5 * R(L)),
-// guaranteeing all selected pixels with resolutionLodBias >= -0.58 fall strictly inside [0, 1] UV.
 uint VSMChooseClipmapLevel(float3 posWS,
                            float3 camPosWS,
                            int firstLevel,
@@ -99,4 +97,42 @@ bool VSMSelectClipmapLevelAndUV(float3 posWS,
     return false;
 }
 
+bool VSMResolveReceiverPage(float3 posWS,
+                            float3 normalWS,
+                            float3 camPosWS,
+                            int firstLevel,
+                            float resolutionLodBias,
+                            float normalBiasTexels,
+                            uint clipmapCount,
+                            uint dimPages,
+                            StructuredBuffer<VSMCascadeData> cascades,
+                            out uint outLevel,
+                            out float3 outShadowUVZ,
+                            out uint2 outVPage)
+{
+    uint level = VSMChooseClipmapLevel(posWS, camPosWS, firstLevel,
+                                       resolutionLodBias, clipmapCount);
+    for (; level < clipmapCount; ++level)
+    {
+        float texelWorldSize = cascades[level].PageOffsetAndBias.z;
+        float3 biasedPosWS = posWS + normalWS * (normalBiasTexels * texelWorldSize);
+        float4 clipPos = mul(float4(biasedPosWS, 1.0f), cascades[level].LightViewProj);
+        float2 shadowUV = float2(clipPos.x * 0.5f + 0.5f, 0.5f - clipPos.y * 0.5f);
+
+        if (all(shadowUV >= 0.0f) && all(shadowUV < 1.0f) &&
+            clipPos.z >= 0.0f && clipPos.z <= 1.0f)
+        {
+            outLevel = level;
+            outShadowUVZ = float3(shadowUV, clipPos.z);
+            outVPage = min((uint2)floor(shadowUV * (float)dimPages),
+                           uint2(dimPages - 1u, dimPages - 1u));
+            return true;
+        }
+    }
+
+    outLevel = 0u;
+    outShadowUVZ = float3(0.0f, 0.0f, 1.0f);
+    outVPage = uint2(0u, 0u);
+    return false;
+}
 #endif

@@ -44,6 +44,7 @@ namespace ElysiaRenderer
     {
         RenderTexture* pShadowCastRT = nullptr;
         RenderTexture* pShadowMaskRT = nullptr;
+        RenderTexture* pVSMDebugRT = nullptr;
     };
     
     struct AutoExposureData

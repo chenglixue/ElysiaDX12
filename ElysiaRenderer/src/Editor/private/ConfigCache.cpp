@@ -348,6 +348,11 @@ namespace ElysiaRenderer
             {DebugMode::SSSRHIZ, "SSSRHIZ"},
             {DebugMode::SSSRTileClassify, "SSSRTileClassify"},
             {DebugMode::SSSR, "SSSR"},
+            {DebugMode::VSMClipmapLevel, "VSMClipmapLevel"},
+            {DebugMode::VSMVirtualPage, "VSMVirtualPage"},
+            {DebugMode::VSMPageRequest, "VSMPageRequest"},
+            {DebugMode::VSMPageAllocation, "VSMPageAllocation"},
+            {DebugMode::VSMPhysicalPool, "VSMPhysicalPool"},
         };
 
         const EnumName<DebugDownOrUp> kBloomDirections[] =

@@ -89,6 +89,7 @@ GIData Elysia_DDGI_LoadRayData(uint readIndex)
 #define DEBUG_SSSR_HIZ 23
 #define DEBUG_SSSR_TILE_CLASSIFY 24
 #define DEBUG_SSSR_INTERSECTION 26
+#define DEBUG_VSM_VISUALIZE 27
 
 struct VSInput
 {
@@ -242,6 +243,7 @@ PSInput VS(VSInput i, UINT vertexID : SV_VertexID, uint instanceID : SV_Instance
     case DEBUG_SHADING_MODEL:
     case DEBUG_SSSR_HIZ:
     case DEBUG_SSSR_TILE_CLASSIFY:
+    case DEBUG_VSM_VISUALIZE:
     case DEBUG_SSSR_INTERSECTION:
     case 22: // DebugMode::Wireframe. The pass does not draw this mode.
         o.uv = float2((vertexID << 1) & 2, vertexID & 2);
@@ -477,8 +479,15 @@ PSOutput PS(PSInput i)
     case DEBUG_SSSR_TILE_CLASSIFY:
     {
         // Colors are authored in CS_TileClassify (Classification / CopyFlags views).
-        float3 classifyDebug = SampleTexture2D(g_TargetTexIndex, i.uv, ClampPointSampler).rgb;
-        o.target0 = float4(classifyDebug, 1);
+        o.target0 = float4(SampleTexture2D(g_TargetTexIndex, i.uv, ClampPointSampler).rgb, 1);
+        break;
+    }
+    case DEBUG_VSM_VISUALIZE:
+    {
+        float2 sampleUV = clamp(i.uv * g_TargetSize.xy,
+                                0.5f * g_TargetSize.zw,
+                                max(g_TargetSize.xy - 0.5f * g_TargetSize.zw, 0.5f * g_TargetSize.zw));
+        o.target0 = float4(SampleTexture2D(g_TargetTexIndex, sampleUV, ClampPointSampler).rgb, 1);
         break;
     }
     case DEBUG_SSSR_INTERSECTION:

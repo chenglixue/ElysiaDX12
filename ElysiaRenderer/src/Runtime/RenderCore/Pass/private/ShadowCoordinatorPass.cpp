@@ -123,6 +123,7 @@ namespace ElysiaRenderer
         m_shadowData.pShadowCastRT =
             m_pActiveTechnique ? m_pActiveTechnique->GetDebugShadowMapRT() : nullptr;
         m_shadowData.pShadowMaskRT = m_pShadowMaskRTs[m_writeIndex];
+        m_shadowData.pVSMDebugRT = m_pActiveTechnique ? m_pActiveTechnique->GetDebugVisualizeRT() : nullptr;
 
         if (!m_bShadowDataRegistered)
         {
@@ -266,6 +267,7 @@ namespace ElysiaRenderer
 
         if (!UserData::GetInstance().shadowParameter.EnableShadow || !m_pActiveTechnique)
         {
+            m_shadowData.pVSMDebugRT = nullptr;
             ClearShadowMaskToLit(pWriteRT);
             m_bResetTAAHistory = true;
             return;
@@ -290,6 +292,7 @@ namespace ElysiaRenderer
         };
 
         m_pActiveTechnique->Execute(evalCtx);
+        m_shadowData.pVSMDebugRT = m_pActiveTechnique->GetDebugVisualizeRT();
 
         if (m_bResetTAAHistory)
         {

@@ -31,7 +31,12 @@ namespace ElysiaRenderer
         Wireframe,
         SSSRHIZ,
         SSSRTileClassify,
-        SSSR
+        SSSR,
+        VSMClipmapLevel,
+        VSMVirtualPage,
+        VSMPageRequest,
+        VSMPageAllocation,
+        VSMPhysicalPool
     };
     NLOHMANN_JSON_SERIALIZE_ENUM(DebugMode,
                                  {
@@ -60,7 +65,12 @@ namespace ElysiaRenderer
                                  {DebugMode::Wireframe, "Wireframe"},
                                  {DebugMode::SSSRHIZ, "SSSRHIZ"},
                                  {DebugMode::SSSRTileClassify, "SSSRTileClassify"},
-                                 {DebugMode::SSSR, "SSSR"}
+                                 {DebugMode::SSSR, "SSSR"},
+                                 {DebugMode::VSMClipmapLevel, "VSMClipmapLevel"},
+                                 {DebugMode::VSMVirtualPage, "VSMVirtualPage"},
+                                 {DebugMode::VSMPageRequest, "VSMPageRequest"},
+                                 {DebugMode::VSMPageAllocation, "VSMPageAllocation"},
+                                 {DebugMode::VSMPhysicalPool, "VSMPhysicalPool"}
                                  })
 
     struct BufferVisualizationEntry
@@ -92,6 +102,11 @@ namespace ElysiaRenderer
     {
         {DebugMode::ShadowMask, "Shadow Mask"},
         {DebugMode::ShadowMap, "Shadow Map"},
+        {DebugMode::VSMClipmapLevel, "VSM Clipmap Level"},
+        {DebugMode::VSMVirtualPage, "VSM Virtual Page"},
+        {DebugMode::VSMPageRequest, "VSM Page Request"},
+        {DebugMode::VSMPageAllocation, "VSM Page Allocation"},
+        {DebugMode::VSMPhysicalPool, "VSM Physical Pool"},
     };
 
     inline constexpr BufferVisualizationEntry kGIVisualizationModes[] =

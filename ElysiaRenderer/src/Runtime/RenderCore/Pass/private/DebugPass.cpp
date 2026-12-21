@@ -316,6 +316,36 @@ namespace ElysiaRenderer
                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             break;
         }
+        case DebugMode::VSMClipmapLevel:
+        case DebugMode::VSMVirtualPage:
+        case DebugMode::VSMPageRequest:
+        case DebugMode::VSMPageAllocation:
+        case DebugMode::VSMPhysicalPool:
+        {
+            const auto& shadowData = RenderPassResourceManager::GetInstance().Get<ShadowData>();
+            auto* pVSMDebugRT = shadowData.pVSMDebugRT;
+            if (!pVSMDebugRT || !pVSMDebugRT->GetTexture())
+                break;
+
+            const float texW = static_cast<float>(pVSMDebugRT->GetWidth());
+            const float texH = static_cast<float>(pVSMDebugRT->GetHeight());
+            const float visW = static_cast<float>(shadowData.pShadowMaskRT ? shadowData.pShadowMaskRT->GetWidth() : pVSMDebugRT->GetWidth());
+            const float visH = static_cast<float>(shadowData.pShadowMaskRT ? shadowData.pShadowMaskRT->GetHeight() : pVSMDebugRT->GetHeight());
+            const float uvScaleX = (texW > 0.0f) ? (std::min)(1.0f, visW / texW) : 1.0f;
+            const float uvScaleY = (texH > 0.0f) ? (std::min)(1.0f, visH / texH) : 1.0f;
+
+            m_pMaterial->SetUINT(ShaderIDs::g_DebugMode, 27u, passID);
+            m_pMaterial->SetUINT(ShaderIDs::g_TargetTexIndex, pVSMDebugRT->GetSRVResourceHeapIndex(), passID);
+            m_pMaterial->SetFloat4(ShaderIDs::g_TargetSize,
+                                   Vector4(uvScaleX, uvScaleY, texW > 0.0f ? 1.0f / texW : 0.0f, texH > 0.0f ? 1.0f / texH : 0.0f),
+                                   passID);
+            m_pCommand->AddBarrier(pVSMDebugRT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, false);
+            m_pCommand->AddBarrier(m_pDisplayRT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            SetSpaceResource(passData, PER_PASS_SPACE);
+            m_pCommand->DrawFullScreenTriangle();
+            m_pCommand->AddBarrier(m_pDisplayRT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            break;
+        }
         case DebugMode::ShadowMap:
         {
             RenderTexture* pShadowRT =

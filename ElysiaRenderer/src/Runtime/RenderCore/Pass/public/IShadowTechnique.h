@@ -69,6 +69,7 @@ namespace ElysiaRenderer
 
         // Optional 2D shadow map texture for DebugMode::ShadowMap (nullptr if not applicable).
         virtual RenderTexture* GetDebugShadowMapRT() const { return nullptr; }
+        virtual RenderTexture* GetDebugVisualizeRT() const { return nullptr; }
     };
 
     std::unique_ptr<IShadowTechnique> CreateShadowTechnique(ShadowMethod method);

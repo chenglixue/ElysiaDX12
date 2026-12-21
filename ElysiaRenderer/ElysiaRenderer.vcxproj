@@ -555,6 +555,12 @@
         <None Include="Assets\Shaders\public\PostProcess\SSSR\CS_Prefilter.hlsl"/>
         <None Include="Assets\Shaders\public\PostProcess\SSSR\CS_ResolveTemporal.hlsl"/>
         <None Include="Assets\Shaders\public\VSM\ClearTable.hlsl"/>
+        <None Include="Assets\Shaders\public\VSM\MarkPage.hlsl"/>
+        <None Include="Assets\Shaders\public\VSM\VSMVisualize.hlsl"/>
+        <None Include="Assets\Shaders\public\VSM\AllocatePage.hlsl"/>
+        <None Include="Assets\Shaders\public\VSM\ClearPhysicalPages.hlsl"/>
+        <None Include="Assets\Shaders\public\VSM\VSMDepthWrite.hlsl"/>
+        <None Include="Assets\Shaders\public\VSM\ProjectShadow.hlsl"/>
         <ClCompile Include="src\Editor\private\ConfigCache.cpp"/>
         <ClCompile Include="src\Editor\private\IMGUIDrawer.cpp">
             <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
